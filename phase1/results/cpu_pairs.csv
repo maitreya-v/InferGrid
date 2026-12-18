@@ -1,0 +1,11 @@
+model,backend,trial,mode,threads_per_request,inputs_each,outputs_each,first_a_ms,first_b_ms,latency_a_ms,latency_b_ms,pair_wall_ms,aggregate_tps
+qwen2.5:0.5b,llama.cpp-cpu,1,serial,4,56,32,71.191,72.997,259.326,259.916,520.179,123.035
+qwen2.5:0.5b,llama.cpp-cpu,1,concurrent,4,56,32,106.527,125.191,350.403,374.52,374.52,170.885
+qwen2.5:0.5b,llama.cpp-cpu,2,concurrent,4,56,32,119.945,123.622,375.702,379.352,379.352,168.709
+qwen2.5:0.5b,llama.cpp-cpu,2,serial,4,56,32,70.834,72.885,258.878,260.586,519.661,123.157
+qwen2.5:0.5b,llama.cpp-cpu,3,serial,4,56,32,72.274,72.713,259.558,260.105,519.865,123.109
+qwen2.5:0.5b,llama.cpp-cpu,3,concurrent,4,56,32,108.657,119.262,345.043,354.737,354.745,180.411
+qwen2.5:0.5b,llama.cpp-cpu,4,concurrent,4,56,32,110.601,112.153,345.933,349.661,349.661,183.034
+qwen2.5:0.5b,llama.cpp-cpu,4,serial,4,56,32,70.538,72.524,258.439,260.193,518.825,123.356
+qwen2.5:0.5b,llama.cpp-cpu,5,serial,4,56,32,72.735,73.538,260.262,261.182,521.638,122.69
+qwen2.5:0.5b,llama.cpp-cpu,5,concurrent,4,56,32,110.362,112.197,347.58,350.81,350.818,182.431

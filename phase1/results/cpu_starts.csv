@@ -1,0 +1,11 @@
+model,backend,trial,mode,label,prompt_tokens,output_tokens,model_load_ms,context_setup_ms,prefill_ms,first_including_setup_ms,total_including_setup_ms
+qwen2.5:0.5b,llama.cpp-cpu,1,fresh,301,56,16,191.904,3.478,77.209,272.882,364.618
+qwen2.5:0.5b,llama.cpp-cpu,1,warm,301,56,16,0,0,77.365,77.59,169.161
+qwen2.5:0.5b,llama.cpp-cpu,2,fresh,302,56,16,223.375,2.433,70.808,296.884,388.183
+qwen2.5:0.5b,llama.cpp-cpu,2,warm,302,56,16,0,0,72.132,72.326,163.001
+qwen2.5:0.5b,llama.cpp-cpu,3,fresh,303,56,16,219.759,2.34,70.685,292.972,384.415
+qwen2.5:0.5b,llama.cpp-cpu,3,warm,303,56,16,0,0,71.827,72.024,162.747
+qwen2.5:0.5b,llama.cpp-cpu,4,fresh,304,56,16,219.732,2.31,70.158,292.383,383.546
+qwen2.5:0.5b,llama.cpp-cpu,4,warm,304,56,16,0,0,71.827,72.005,162.675
+qwen2.5:0.5b,llama.cpp-cpu,5,fresh,305,56,16,221.645,2.373,69.971,294.173,385.295
+qwen2.5:0.5b,llama.cpp-cpu,5,warm,305,56,16,0,0,71.769,71.951,162.496

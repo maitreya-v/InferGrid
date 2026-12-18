@@ -1,0 +1,67 @@
+{
+  "model": "qwen2.5:0.5b",
+  "backend": "llama.cpp ac4cdde, CPU, 4 threads",
+  "prompt": "Repeat this sentence exactly: Inference generates one token at a time.",
+  "input_tokens_including_template": 43,
+  "tokenization_ms": 0.124,
+  "prefill_ms": 64.951,
+  "time_to_first_token_ms": 65.169,
+  "total_ms_including_stop": 119.997,
+  "output": "Inference generates one token at a time.",
+  "tokens": [
+    {
+      "number": 1,
+      "id": 641,
+      "text": "In",
+      "elapsed_ms": 65.169
+    },
+    {
+      "number": 2,
+      "id": 2202,
+      "text": "ference",
+      "elapsed_ms": 71.595
+    },
+    {
+      "number": 3,
+      "id": 26885,
+      "text": " generates",
+      "elapsed_ms": 77.85
+    },
+    {
+      "number": 4,
+      "id": 825,
+      "text": " one",
+      "elapsed_ms": 84.113
+    },
+    {
+      "number": 5,
+      "id": 3950,
+      "text": " token",
+      "elapsed_ms": 90.095
+    },
+    {
+      "number": 6,
+      "id": 518,
+      "text": " at",
+      "elapsed_ms": 96.088
+    },
+    {
+      "number": 7,
+      "id": 264,
+      "text": " a",
+      "elapsed_ms": 102.061
+    },
+    {
+      "number": 8,
+      "id": 882,
+      "text": " time",
+      "elapsed_ms": 108.04
+    },
+    {
+      "number": 9,
+      "id": 13,
+      "text": ".",
+      "elapsed_ms": 114.015
+    }
+  ]
+}

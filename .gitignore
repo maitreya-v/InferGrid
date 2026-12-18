@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+phase1/results/ollama_*.csv
+phase1/results/cpu_*/
