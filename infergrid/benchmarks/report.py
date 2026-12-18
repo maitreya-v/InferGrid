@@ -69,6 +69,8 @@ def timeline(rows):
                    f'{r["prompt_tokens"]} input, {r["output_tokens"]} output tokens.')
             if wait is not None:
                 tip += f' Gateway queue {wait:.1f} ms.'
+            if r.get("estimated_cost_ms") is not None:
+                tip += f' Estimated work {r["estimated_cost_ms"]:.1f} ms.'
             if r["slot_wait_ms"] is not None:
                 tip += f' Wait for slot {r["slot_wait_ms"]:.1f} ms.'
         else:
@@ -94,7 +96,10 @@ def render(config, records, summaries):
                    "clamped at zero. Queueing, cache reuse and compute contention can all affect it.")
     gateway = config["backend"] == "gateway"
     if gateway:
-        source = (f"FIFO gateway · {config['gateway_concurrency']} active · "
+        policy = config.get("policy", "fifo").upper()
+        if config.get("aging_ms"):
+            policy += f" ({config['aging_ms']} ms)"
+        source = (f"{policy} gateway · {config['gateway_concurrency']} active · "
                   f"{config['gateway_queue_size']} waiting capacity · Ollama slots {slots} (label)")
         wait, label = "gateway_queue_ms", "Queue p95"
         description = ("Queue p95 measures waiting inside InferGrid. Ollama can also queue requests "

@@ -14,10 +14,10 @@ from ..backends.ollama import MODEL, generate
 from ..gateway.client import generate_via_gateway
 from ..metrics import Measurement, baseline, summarize
 from .report import render
-from .workloads import workload
+from .workloads import fresh_prefixes, workload
 
 
-def ollama_request(job, *, gateway_port=None):
+def ollama_request(job, *, gateway_port=None, settings=None):
     """Timestamp the first nonempty chunk on the same clock as dispatch and finish."""
     first_ns = None
 
@@ -26,16 +26,19 @@ def ollama_request(job, *, gateway_port=None):
         if first_ns is None:
             first_ns = perf_counter_ns()
 
-    wait_ms = None
+    wait_ms = cost_ms = None
     if gateway_port:
-        result, wait_ms, _, _ = generate_via_gateway(gateway_port, job.prompt, job.limit, on_text)
+        reply = generate_via_gateway(gateway_port, job.prompt, job.limit, on_text)
+        if settings is not None and reply.settings != settings:
+            raise RuntimeError("Gateway settings changed during the benchmark")
+        result, wait_ms, cost_ms = reply.observation, reply.wait_ms, reply.estimated_cost_ms
     else:
         result = generate(job.prompt, job.limit, on_text)
     if first_ns is None:
         raise RuntimeError("No streamed text received")
     return Measurement(first_ns, result.prompt_tokens, result.cached_tokens,
                        result.output_tokens, result.prefill_ms, result.stop_reason,
-                       gateway_queue_ms=wait_ms)
+                       gateway_queue_ms=wait_ms, estimated_cost_ms=cost_ms)
 
 
 def run_level(request, jobs, clients):
@@ -76,6 +79,7 @@ def run_level(request, jobs, clients):
             stop_reason=result.stop_reason if result else None,
             slot_wait_ms=result.slot_wait_ms if result else None,
             gateway_queue_ms=result.gateway_queue_ms if result else None,
+            estimated_cost_ms=result.estimated_cost_ms if result else None,
         ))
     return rows
 
@@ -106,10 +110,12 @@ def show(groups, gateway, mixed):
     print(line, flush=True)
 
 
-def execute(args, request, directory):
+def sweep(args, request, directory):
     directory.mkdir(parents=True, exist_ok=False)
     config = {**vars(args), "model": MODEL, "started_utc": datetime.now(timezone.utc).isoformat()}
     config.pop("command", None)
+    if "label_prefixes" not in config:
+        config["label_prefixes"] = fresh_prefixes(len(args.clients))
     (directory / "run.json").write_text(json.dumps(config, indent=2) + "\n")
     records, summary, reference = [], [], {}
     print("Latency and time to first text (TTFT) in ms")
@@ -120,7 +126,8 @@ def execute(args, request, directory):
         columns += " Short p95"
     print(columns)
     for level, clients in enumerate(args.clients):
-        jobs = workload(args.requests, args.workload, args.seed, level)
+        jobs = workload(args.requests, args.workload, args.seed, level,
+                        prefixes=config["label_prefixes"])
         rows = run_level(request, jobs, clients)
         if clients == 1:
             reference = baseline(rows)
@@ -140,7 +147,25 @@ def execute(args, request, directory):
     if args.requests < 100:
         print("Small samples: treat tail percentiles as exploratory. Try --requests 100 or more.")
     print(f"Report saved to {report}")
-    return all(r["success"] for r in records)
+    return summary
+
+
+def execute(args, request, directory):
+    stats = sweep(args, request, directory)
+    return all(row["succeeded"] == row["requests"] for row in stats)
+
+
+def gateway_source(args):
+    """Capture server settings from the unmeasured warm-up, then enforce them."""
+    settings = generate_via_gateway(args.port, "Say hello.", 4).settings
+    args.gateway_concurrency = settings.concurrency
+    args.gateway_queue_size = settings.queue_size
+    args.policy = settings.policy
+    args.aging_ms = settings.aging_ms
+    aging = f" ({settings.aging_ms} ms)" if settings.aging_ms else ""
+    print(f"{settings.policy.upper()}{aging} gateway on port {args.port} | "
+          f"{settings.concurrency} active | {settings.queue_size} waiting | Q p95 in ms")
+    return partial(ollama_request, gateway_port=args.port, settings=settings)
 
 
 def run(args, output):
@@ -154,11 +179,7 @@ def run(args, output):
         print(f"Ollama server slots (user label): {args.slots or 'unknown'}. Server settings unchanged.")
         # Exclude one warm-up from each sweep. Record the gateway's actual settings.
         if args.backend == "gateway":
-            _, _, args.gateway_concurrency, args.gateway_queue_size = generate_via_gateway(
-                args.port, "Say hello.", 4)
-            print(f"FIFO gateway on port {args.port} | {args.gateway_concurrency} active | "
-                  f"{args.gateway_queue_size} waiting | Q p95 measures gateway wait in ms")
-            source = nullcontext(partial(ollama_request, gateway_port=args.port))
+            source = nullcontext(gateway_source(args))
         else:
             generate("Say hello.", 4)
             source = nullcontext(ollama_request)

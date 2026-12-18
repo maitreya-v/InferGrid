@@ -36,7 +36,7 @@ The default sweep sends 20 requests at each of 1, 2, 4, 8 and 10 clients. One sh
 | Prefill | 4 | Same task after a repeated passage | 16 |
 | Decode | 4 | Same short task | 96 |
 
-`--workload uniform` uses only short prompts capped at 32 tokens. Both profiles request an average of 32 output tokens per request for a complete mix. Compare the actual token counts in the CSV in case the model stops early. The default seed of 42 keeps the request mix and submission order consistent. Each request gets a numeric label to limit prompt reuse. Simultaneous requests can reach the server in a different order. Keep settings and prompt lengths fixed when comparing server configurations.
+`--workload uniform` uses only short prompts capped at 32 tokens. Both profiles request an average of 32 output tokens per request for a complete mix. Compare the actual token counts in the CSV in case the model stops early. The default seed of 42 keeps the request mix and submission order consistent. Each client level gets a fresh numeric prefix, recorded in `run.json` under `label_prefixes`. The request number completes the label to limit prompt reuse. Check `mean_cached_tokens` in `summary.csv` when comparing runs. Simultaneous requests can reach the server in a different order. Keep settings and prompt lengths fixed when comparing server configurations.
 
 ## How to read the numbers
 

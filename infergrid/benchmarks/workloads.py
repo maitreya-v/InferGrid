@@ -1,7 +1,7 @@
 """Prompt templates and seeded request mixes shared by both backends."""
 
 from dataclasses import dataclass
-from random import Random
+from random import Random, SystemRandom
 
 
 PROMPT = "Repeat this sentence exactly: Inference generates one token at a time."
@@ -47,10 +47,16 @@ class Request:
         return prompt_for(self.label, self.kind == "prefill")
 
 
-def workload(count, profile, seed, level):
+def fresh_prefixes(levels):
+    """Keep label width fixed and avoid replaying cached prompts across sweeps."""
+    return SystemRandom().sample(range(100_000, 1_000_000), levels)
+
+
+def workload(count, profile, seed, level, *, prefixes=None):
     """Replay the same seeded order but change the label to limit prompt cache reuse."""
     kinds = [MIX[i % len(MIX)] if profile == "mixed" else "uniform" for i in range(count)]
     Random(seed).shuffle(kinds)
     width = len(str(count))
-    return [Request(i, kind, (100 + level) * 10**width + i)
+    prefix = prefixes[level] if prefixes is not None else 100 + level
+    return [Request(i, kind, prefix * 10**width + i)
             for i, kind in enumerate(kinds, 1)]

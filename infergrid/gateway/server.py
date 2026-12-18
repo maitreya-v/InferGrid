@@ -1,11 +1,14 @@
 """Loopback-only, streaming subset of Ollama's generate API."""
 
+from contextlib import contextmanager
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from threading import Thread
 
 from ..backends.ollama import MODEL, generation_payload, local_request
-from .scheduler import QueueFull, Scheduler
+from . import DEFAULT_AGING_MS
+from .scheduler import QueueFull, Scheduler, estimate_cost_ns
 
 MAX_BODY = 64 * 1024
 
@@ -66,9 +69,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": str(exc)})
 
         scheduler = self.server.scheduler
+        cost_ns = estimate_cost_ns(payload["prompt"], payload["options"]["num_predict"])
         try:
-            with scheduler.slot() as wait_ns:
-                self.forward(payload, wait_ns)
+            with scheduler.slot(cost_ns=cost_ns) as wait_ns:
+                self.forward(payload, wait_ns, cost_ns)
         except QueueFull:
             self.reply(429, {"error": "Gateway queue full"})
         except TimeoutError:
@@ -76,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
-    def forward(self, payload, wait_ns):
+    def forward(self, payload, wait_ns, cost_ns):
         started = False
         try:
             with local_request(payload) as (upstream, _):
@@ -84,8 +88,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/x-ndjson")
                 self.send_header("X-InferGrid-Queue-Ns", str(wait_ns))
-                self.send_header("X-InferGrid-Concurrency", str(self.server.scheduler.concurrency))
-                self.send_header("X-InferGrid-Queue-Size", str(self.server.scheduler.queue_size))
+                scheduler = self.server.scheduler
+                self.send_header("X-InferGrid-Concurrency", str(scheduler.concurrency))
+                self.send_header("X-InferGrid-Queue-Size", str(scheduler.queue_size))
+                self.send_header("X-InferGrid-Policy", scheduler.policy)
+                self.send_header("X-InferGrid-Cost-Ns", str(cost_ns))
+                if scheduler.aging_ms is not None:
+                    self.send_header("X-InferGrid-Aging-Ms", str(scheduler.aging_ms))
                 self.end_headers()
                 for line in upstream:
                     # BaseHTTPRequestHandler's default writer sends immediately.
@@ -100,14 +109,27 @@ class Handler(BaseHTTPRequestHandler):
 class Gateway(ThreadingHTTPServer):
     request_queue_size = 128
 
-    def __init__(self, port, concurrency, queue_size):
-        self.scheduler = Scheduler(concurrency, queue_size)
+    def __init__(self, port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS):
+        self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms)
         super().__init__(("127.0.0.1", port), Handler)
 
 
-def serve(port, concurrency, queue_size):
-    with Gateway(port, concurrency, queue_size) as gateway:
-        print(f"FIFO gateway at http://127.0.0.1:{port} | {concurrency} active | "
+@contextmanager
+def temporary_gateway(concurrency, queue_size, policy, aging_ms):
+    """Use a free loopback port for one comparison sweep. Leave existing servers alone."""
+    with Gateway(0, concurrency, queue_size, policy, aging_ms) as gateway:
+        thread = Thread(target=gateway.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            yield gateway.server_port
+        finally:
+            gateway.shutdown()
+            thread.join()
+
+
+def serve(port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS):
+    with Gateway(port, concurrency, queue_size, policy, aging_ms) as gateway:
+        print(f"{policy.upper()} gateway at http://127.0.0.1:{port} | {concurrency} active | "
               f"{queue_size} waiting | {MODEL}", flush=True)
         try:
             gateway.serve_forever()

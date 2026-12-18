@@ -1,7 +1,7 @@
 """Exercise FIFO scheduling and real HTTP streams over local socket pairs."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import csv
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
@@ -138,11 +138,62 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual((status, state["active"], state["waiting"]), (200, 1, 1))
         self.assertEqual(len(self.server.prompts), 1)
         self.server.resume.set()
-        self.assertEqual(first.result()[1:], (0, 1, 4))
-        result, wait_ms, _, _ = second.result()
-        self.assertGreater(wait_ms, 0)
-        self.assertEqual(result.output_tokens, 2)
+        reply = first.result()
+        self.assertEqual((reply.wait_ms, reply.settings.concurrency, reply.settings.queue_size), (0, 1, 4))
+        reply = second.result()
+        self.assertGreater(reply.wait_ms, 0)
+        self.assertEqual(reply.observation.output_tokens, 2)
         self.assertEqual(self.server.prompts[1]["options"]["num_predict"], 8)
+
+    def test_sjf_reorders_waiters_using_real_request_fields(self):
+        self.server.scheduler = Scheduler(1, 3, "sjf")
+        with self.server.scheduler.slot():
+            futures = []
+            for prompt, limit in (("long output", 96), ("long prompt" * 100, 16), ("short", 16)):
+                futures.append(self.pool.submit(generate_via_gateway, 8080, prompt, limit))
+                await_queue(self.server.scheduler, len(futures))
+        replies = [f.result(timeout=3) for f in futures]
+        self.assertEqual([p["prompt"] for p in self.server.prompts],
+                         ["short", "long prompt" * 100, "long output"])
+        self.assertEqual(replies[0].settings.policy, "sjf")
+        self.assertGreater(replies[0].estimated_cost_ms, replies[1].estimated_cost_ms)
+
+    def test_compare_matches_work_without_replaying_cached_prompts(self):
+        @contextmanager
+        def paired(concurrency, capacity, policy, aging_ms):
+            self.server.scheduler = Scheduler(concurrency, capacity, policy, aging_ms)
+            yield 8080
+
+        with TemporaryDirectory() as tmp, patch("infergrid.cli.Path.cwd", return_value=Path(tmp)), \
+                patch("infergrid.benchmarks.compare.temporary_gateway", paired), redirect_stdout(StringIO()):
+            main(["compare", "--concurrency", "1", "--requests", "5", "--clients", "3",
+                  "--aging-ms", "370", "--reverse"])
+            root, = (Path(tmp) / "results/comparisons").glob("policies_*")
+            with (root / "comparison.csv").open() as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r["policy"] for r in rows], ["sjf-aging", "sjf", "fifo"])
+            self.assertEqual(len(self.server.prompts), 18)
+            original = None
+            labels = set()
+            for row in rows:
+                policy = row["policy"]
+                run = root / policy
+                config = json.loads((run / "run.json").read_text())
+                self.assertEqual(config["policy"], policy)
+                self.assertEqual(config["aging_ms"], 370 if policy == "sjf-aging" else None)
+                self.assertIn(policy.upper(), (run / "report.html").read_text())
+                self.assertIn(f"{policy}/report.html", (root / "index.html").read_text())
+                with (run / "requests.csv").open() as file:
+                    requests = list(csv.DictReader(file))
+                for r in requests:
+                    self.assertTrue(r["label"].startswith(str(config["label_prefixes"][0])))
+                    self.assertNotIn(r["label"], labels)
+                    labels.add(r["label"])
+                jobs = [(len(r["label"]), r["kind"], r["limit"], float(r["estimated_cost_ms"]))
+                        for r in requests]
+                if original is None:
+                    original = jobs
+                self.assertEqual(jobs, original)
 
     def test_bad_requests_and_overload_do_not_reach_ollama(self):
         for body in ([], {}, {"prompt": "unused", "keep_alive": 0},
@@ -164,7 +215,7 @@ class GatewayTests(unittest.TestCase):
         for prompt, message in (("fail", "502"), ("truncate", "before")):
             with self.assertRaisesRegex(RuntimeError, message):
                 generate_via_gateway(8080, prompt, 16)
-        self.assertEqual(generate_via_gateway(8080, "again", 16)[0].output_tokens, 2)
+        self.assertEqual(generate_via_gateway(8080, "again", 16).observation.output_tokens, 2)
 
     def test_benchmark_records_queue_times_and_excludes_warmup(self):
         with TemporaryDirectory() as tmp, patch("infergrid.cli.Path.cwd", return_value=Path(tmp)), \
@@ -182,6 +233,7 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(row["slot_wait_ms"], "")
             with (directory / "summary.csv").open() as file:
                 waits = [float(r["gateway_queue_ms"]) for r in rows if r["clients"] == "1"]
-                self.assertEqual(float(next(csv.DictReader(file))["p95_gateway_queue_ms"]),
-                                 percentile(waits, 95))
+                first_level = next(csv.DictReader(file))
+                self.assertEqual(float(first_level["p95_gateway_queue_ms"]), percentile(waits, 95))
+                self.assertEqual(float(first_level["max_gateway_queue_ms"]), max(waits))
             self.assertIn("Queue p95", (directory / "report.html").read_text())

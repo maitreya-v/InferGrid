@@ -86,6 +86,13 @@ class WorkloadTests(unittest.TestCase):
 
 
 class MetricTests(unittest.TestCase):
+    def test_cache_average_distinguishes_zero_from_unknown_and_excludes_failures(self):
+        rows = [row(0, 80, 10, 4), row(0, 90, 20, 4), row(0, 100, None, None)]
+        rows[0]["cached_tokens"] = 0
+        self.assertIsNone(metrics.summarize(rows, {})[0]["mean_cached_tokens"])
+        rows[1]["cached_tokens"] = 30
+        self.assertEqual(metrics.summarize(rows, {})[0]["mean_cached_tokens"], 15)
+
     def test_percentile_interpolation(self):
         self.assertIsNone(metrics.percentile([], 99))
         self.assertEqual(metrics.percentile([10], 95), 10)

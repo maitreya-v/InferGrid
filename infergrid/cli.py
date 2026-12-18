@@ -8,7 +8,7 @@ from threading import BrokenBarrierError
 from .backends.ollama import MODEL, generate
 from .benchmarks import experiments, load
 from .benchmarks.workloads import PROMPT
-from .gateway import DEFAULT_PORT
+from .gateway import DEFAULT_AGING_MS, DEFAULT_PORT, POLICIES
 
 
 def repeat_count(value):
@@ -39,40 +39,61 @@ def parse_args(argv=None):
     experiment.add_argument("--repeats", type=repeat_count, default=5)
 
     commands.add_parser("cpu-reference", help="reproduce CPU examples on the original Mac")
-    server = commands.add_parser("serve", help="run the local FIFO gateway in front of Ollama")
+    server = commands.add_parser("serve", help="run the local scheduling gateway in front of Ollama")
     server.add_argument("--port", type=gateway_port, default=DEFAULT_PORT)
-    server.add_argument("--concurrency", type=int, default=4, help="active generation limit (default 4)")
-    server.add_argument("--queue-size", type=int, default=64, help="waiting capacity (default 64)")
+    server.add_argument("--policy", choices=POLICIES, default="fifo")
 
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
-    benchmark.add_argument("--clients", nargs="+", type=int, default=[1, 2, 4, 8, 10],
-                           help="max outstanding requests at each level (default 1 2 4 8 10)")
-    benchmark.add_argument("--requests", type=int, default=20, help="requests per level (default 20)")
     benchmark.add_argument("--workload", choices=["mixed", "uniform"], default="mixed")
-    benchmark.add_argument("--seed", type=int, default=42)
     benchmark.add_argument("--backend", choices=["ollama", "gateway", "cpu"], default="ollama")
-    benchmark.add_argument("--slots", type=int, help="Ollama parallelism label only, or CPU pool size (default 2 on CPU)")
     benchmark.add_argument("--port", type=gateway_port, help="local gateway port (default 8080)")
+    compare = commands.add_parser("compare", help="benchmark FIFO, SJF and SJF with aging in sequence")
+    compare.add_argument("--reverse", action="store_true", help="reverse the policy order")
+    compare.set_defaults(backend="gateway", workload="mixed")
+
+    for cmd in (server, compare):
+        cmd.add_argument("--concurrency", type=int, default=4, help="active generation limit (default 4)")
+        cmd.add_argument("--queue-size", type=int, default=64, help="waiting capacity (default 64)")
+        cmd.add_argument("--aging-ms", type=int, help="time to maximum priority for sjf-aging (default 750)")
+    for cmd in (benchmark, compare):
+        cmd.add_argument("--clients", nargs="+", type=int, default=[1, 2, 4, 8, 10],
+                         help="max outstanding requests at each level (default 1 2 4 8 10)")
+        cmd.add_argument("--requests", type=int, default=20 if cmd is benchmark else 100,
+                         help="requests per level (default %(default)s)")
+        cmd.add_argument("--seed", type=int, default=42)
+        cmd.add_argument("--slots", type=int, help="Ollama parallelism label only, or CPU pool size")
+
     args = parser.parse_args(argv)
-    if args.command == "serve" and (args.concurrency < 1 or args.queue_size < 0):
-        server.error("use positive --concurrency and nonnegative --queue-size")
-    if args.command != "benchmark":
+    if args.command in ("serve", "compare"):
+        cmd = server if args.command == "serve" else compare
+        if args.concurrency < 1 or args.queue_size < 0:
+            cmd.error("use positive --concurrency and nonnegative --queue-size")
+        if args.aging_ms is not None:
+            if args.command == "serve" and args.policy != "sjf-aging":
+                cmd.error("--aging-ms requires --policy sjf-aging")
+            if args.aging_ms <= 0:
+                cmd.error("--aging-ms must be positive")
+        else:
+            args.aging_ms = DEFAULT_AGING_MS
+    if args.command not in ("benchmark", "compare"):
         return args
-    if args.backend == "gateway":
-        args.port = args.port or DEFAULT_PORT
-    elif args.port is not None:
-        benchmark.error("--port requires --backend gateway")
-    else:
-        del args.port
+    cmd = compare if args.command == "compare" else benchmark
+    if args.command == "benchmark":
+        if args.backend == "gateway":
+            args.port = args.port or DEFAULT_PORT
+        elif args.port is not None:
+            benchmark.error("--port requires --backend gateway")
+        else:
+            del args.port
     if not 1 <= min(args.clients) <= max(args.clients) <= args.requests:
-        benchmark.error("each client count must be positive and no larger than --requests")
+        cmd.error("each client count must be positive and no larger than --requests")
     if len(set(args.clients)) != len(args.clients):
-        benchmark.error("use distinct client counts")
+        cmd.error("use distinct client counts")
     args.clients.sort()
     if args.backend == "cpu" and args.slots is None:
         args.slots = 2
     if args.slots is not None and args.slots < 1:
-        benchmark.error("--slots must be positive")
+        cmd.error("--slots must be positive")
     return args
 
 
@@ -103,7 +124,10 @@ def main(argv=None):
             cpu_reference.run(output / "experiments")
         elif args.command == "serve":
             from .gateway.server import serve
-            serve(args.port, args.concurrency, args.queue_size)
+            serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms)
+        elif args.command == "compare":
+            from .benchmarks.compare import run
+            run(args, output / "comparisons")
         elif args.command == "benchmark":
             load.run(args, output / "benchmarks")
     except (OSError, HTTPException, RuntimeError, ValueError, BrokenBarrierError) as error:

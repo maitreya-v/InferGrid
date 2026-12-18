@@ -16,6 +16,16 @@ The benchmark runs the same mix of requests at 1, 2, 4, 8 and 10 concurrent clie
 
 To compare parallelism settings, configure `OLLAMA_NUM_PARALLEL` when starting Ollama. Pass the matching value to the benchmark with `--slots`. **For Ollama, this flag only labels the run.** InferGrid cannot verify or change the server setting.
 
+## Compare scheduling policies
+
+With Ollama running, compare FIFO, shortest job first (SJF) and SJF with aging in one command.
+
+```sh
+python3 -m infergrid compare --concurrency 4 --clients 4 8 10 --requests 100
+```
+
+InferGrid runs the same mixed workload through three temporary gateways in sequence. Open the printed `index.html` to compare short-request p95, long-request latency, throughput and maximum queue wait. The [scheduling guide](docs/scheduling.md) explains the cost estimate and how to tune aging.
+
 ## Measure gateway queue time
 
 Start the local FIFO gateway in a separate terminal with Ollama already running.
@@ -50,7 +60,7 @@ Each row covers 100 mixed requests at ten clients from one sweep. Results can va
 | [infergrid/cli.py](infergrid/cli.py) | Command-line options and dispatch |
 | [infergrid/backends/](infergrid/backends/) | Ollama streaming client and optional local llama.cpp CPU backend |
 | [infergrid/benchmarks/](infergrid/benchmarks/) | Workloads, experiments, load tests and HTML reports |
-| [infergrid/gateway/](infergrid/gateway/) | Streaming HTTP server, FIFO admission and queue timing |
+| [infergrid/gateway/](infergrid/gateway/) | Streaming HTTP server, scheduling policies and queue timing |
 | [infergrid/metrics.py](infergrid/metrics.py) | Latency percentiles, throughput and timing summaries |
 | [tests/](tests/) | Offline tests |
 | [examples/cpu/](examples/cpu/) | Recorded CPU measurements and token trace |

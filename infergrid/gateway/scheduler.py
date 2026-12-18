@@ -1,4 +1,4 @@
-"""Bounded FIFO admission for one inference backend."""
+"""Bounded, non-preemptive admission for one inference backend."""
 
 from collections import deque
 from contextlib import contextmanager
@@ -6,21 +6,37 @@ from dataclasses import dataclass, field
 from threading import Event, Lock
 from time import perf_counter_ns
 
+from . import DEFAULT_AGING_MS, POLICIES
+
+
+def estimate_cost_ns(prompt, output_limit):
+    """Approximate marginal work from the local Qwen length experiments."""
+    # Four characters per input token is a rough English-text heuristic.
+    # Treat the output cap as an upper bound. Never inspect benchmark labels.
+    input_tokens = (len(prompt) + 3) // 4
+    return input_tokens * 110_000 + output_limit * 4_400_000
+
 
 class QueueFull(Exception):
     """All inference slots and waiting positions are occupied."""
 
 
-@dataclass
+@dataclass(eq=False)
 class _Ticket:
+    queued_ns: int
+    cost_ns: int
     ready: Event = field(default_factory=Event)
     admitted_ns: int = 0
 
 
 class Scheduler:
-    def __init__(self, concurrency, queue_size):
+    def __init__(self, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS):
         if concurrency < 1 or queue_size < 0:
             raise ValueError("Need positive concurrency and a nonnegative queue size")
+        if policy not in POLICIES or aging_ms <= 0:
+            raise ValueError("Unknown policy or nonpositive aging interval")
+        self.policy = policy
+        self.aging_ms = aging_ms if policy == "sjf-aging" else None
         self.concurrency = concurrency
         self.queue_size = queue_size
         self._lock = Lock()
@@ -31,11 +47,12 @@ class Scheduler:
 
     def snapshot(self):
         with self._lock:
-            return dict(policy="fifo", concurrency=self.concurrency, queue_size=self.queue_size,
+            return dict(policy=self.policy, aging_ms=self.aging_ms,
+                        concurrency=self.concurrency, queue_size=self.queue_size,
                         active=self._active, waiting=len(self._waiting),
                         rejected=self._rejected, expired=self._expired)
 
-    def _acquire(self, timeout):
+    def _acquire(self, timeout, cost_ns):
         with self._lock:
             if self._active < self.concurrency:
                 self._active += 1
@@ -43,8 +60,7 @@ class Scheduler:
             if len(self._waiting) >= self.queue_size:
                 self._rejected += 1
                 raise QueueFull
-            ticket = _Ticket()
-            queued = perf_counter_ns()
+            ticket = _Ticket(perf_counter_ns(), cost_ns)
             self._waiting.append(ticket)
 
         if not ticket.ready.wait(timeout):
@@ -54,21 +70,40 @@ class Scheduler:
                     self._waiting.remove(ticket)
                     self._expired += 1
                     raise TimeoutError("Gateway queue wait expired")
-        return ticket.admitted_ns - queued
+        return ticket.admitted_ns - ticket.queued_ns
+
+    def _next(self, now):
+        if self.policy == "fifo":
+            return self._waiting.popleft()
+
+        def score(ticket):
+            if self.aging_ms is None:
+                return ticket.cost_ns
+            # Multiply by the remaining fraction of the aging window. We can
+            # omit the common denominator and compare the products as integers.
+            remaining = self.aging_ms * 1_000_000 - (now - ticket.queued_ns)
+            return ticket.cost_ns * max(0, remaining)
+
+        # The queue is bounded. A stable scan handles changing priorities and
+        # preserves arrival order for equal costs and fully aged requests.
+        ticket = min(self._waiting, key=score)
+        self._waiting.remove(ticket)
+        return ticket
 
     def _release(self):
         with self._lock:
             if self._waiting:
                 # Transfer ownership directly. A new arrival cannot steal this slot.
-                ticket = self._waiting.popleft()
-                ticket.admitted_ns = perf_counter_ns()
+                now = perf_counter_ns()
+                ticket = self._next(now)
+                ticket.admitted_ns = now
                 ticket.ready.set()
             else:
                 self._active -= 1
 
     @contextmanager
-    def slot(self, timeout=60):
-        wait_ns = self._acquire(timeout)
+    def slot(self, timeout=60, *, cost_ns=0):
+        wait_ns = self._acquire(timeout, cost_ns)
         try:
             yield wait_ns
         finally:

@@ -40,7 +40,7 @@ Start with the ten-client row. Compare the number of successful requests before 
 
 The printed report path points to a directory under `results/benchmarks/`. Gateway runs record the server's concurrency and queue capacity in `run.json`. The HTML report shows gateway waiting in orange. Direct Ollama runs leave the gateway measurements blank.
 
-At a fixed Ollama setting, try lowering only the gateway limit to two. A rise in gateway queue time can coincide with less contention downstream. Compare short-request latency and throughput to see the net effect. FIFO provides the baseline for evaluating other scheduling policies.
+At a fixed Ollama setting, try lowering only the gateway limit to two. A rise in gateway queue time can coincide with less contention downstream. Compare short-request latency and throughput to see the net effect. Use FIFO as the baseline for the [scheduling comparison](scheduling.md).
 
 ## Inspect the service
 
@@ -53,8 +53,8 @@ curl -N -H 'Content-Type: application/json' \
 
 `GET /health` shows active and waiting requests plus rejected and expired counts since startup. It reports the gateway's state independently of Ollama availability.
 
-`POST /api/generate` supports a streaming subset of Ollama's API. The gateway accepts a JSON body up to 64 KiB, a nonempty prompt and an optional output limit from 1 to 1,024 tokens. It uses the benchmark's fixed Qwen model, context and sampling settings. Each line of the response is a JSON event. The `X-InferGrid-Queue-Ns` response header contains the queue duration in nanoseconds.
+`POST /api/generate` supports a streaming subset of Ollama's API. The gateway accepts a JSON body up to 64 KiB, a nonempty prompt and an optional output limit from 1 to 1,024 tokens. It uses the benchmark's fixed Qwen model, context and sampling settings. Each line of the response is a JSON event. The `X-InferGrid-Queue-Ns` response header contains the queue duration in nanoseconds. The gateway also reports its policy, estimated cost and any aging interval through `X-InferGrid-Policy`, `X-InferGrid-Cost-Ns` and `X-InferGrid-Aging-Ms`.
 
-The [scheduler](../infergrid/gateway/scheduler.py) orders validated requests by arrival at the queue. A slot stays occupied during streaming. When the stream ends or fails, the oldest waiter gets that slot. A full queue returns HTTP 429. A request that waits 60 seconds without admission expires with HTTP 503. An upstream failure before streaming returns HTTP 502. A stream that ends without final metrics counts as a failure. The benchmark records failures and does not retry them.
+With the default FIFO policy, the [scheduler](../infergrid/gateway/scheduler.py) orders validated requests by arrival at the queue. A slot stays occupied during streaming. When the stream ends or fails, the oldest waiter gets that slot. A full queue returns HTTP 429. A request that waits 60 seconds without admission expires with HTTP 503. An upstream failure before streaming returns HTTP 502. A stream that ends without final metrics counts as a failure. The benchmark records failures and does not retry them.
 
 The [server](../infergrid/gateway/server.py) listens on loopback only and forwards to local Ollama on port 11434. It is a local experiment with one thread per connection. The queue bounds admission to inference, while the HTTP server can accept additional connections. Stop it with Ctrl+C.
