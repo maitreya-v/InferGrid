@@ -68,18 +68,23 @@ def read_stream(lines, start, on_text=None):
 
 
 @contextmanager
-def local_request(payload):
+def local_request(payload, *, gateway_port=None):
     body = json.dumps(payload)
-    client = HTTPConnection("127.0.0.1", 11434, timeout=120)
+    port = gateway_port or 11434
+    target = "Gateway" if gateway_port else "Ollama"
+    client = HTTPConnection("127.0.0.1", port, timeout=120)
     try:
         start = perf_counter_ns()
         client.request("POST", "/api/generate", body, {"Content-Type": "application/json"})
         with client.getresponse() as response:
             if response.status != 200:
                 detail = response.read(1024).decode(errors="replace")
-                raise RuntimeError(f"Ollama HTTP {response.status}: {detail}")
+                raise RuntimeError(f"{target} HTTP {response.status}: {detail}")
             yield response, start
     except (ConnectionRefusedError, PermissionError) as error:
+        if gateway_port:
+            raise RuntimeError(f"Cannot reach InferGrid on port {port}. "
+                               f"Start 'python3 -m infergrid serve --port {port}'.") from error
         raise RuntimeError(
             f"Cannot reach local Ollama on port 11434 ({error}). "
             "Check 'ollama list' in Terminal. If Ollama is stopped, start 'ollama serve'."
@@ -96,15 +101,18 @@ def unload():
             raise RuntimeError(event.get("error", "Ollama did not confirm unloading."))
 
 
-def generate(prompt, limit, on_text=None):
-    if not prompt.strip() or not 1 <= limit <= 1024:
+def generation_payload(prompt, limit):
+    if not isinstance(prompt, str) or not prompt.strip() or type(limit) is not int or not 1 <= limit <= 1024:
         raise ValueError("Use a nonempty prompt and a token limit from 1 to 1024.")
-    payload = {
+    return {
         "model": MODEL,
         "prompt": prompt,
         "stream": True,
         "keep_alive": "5m",
         "options": {"temperature": 0, "num_predict": limit, "num_ctx": 2048},
     }
-    with local_request(payload) as (response, start):
+
+
+def generate(prompt, limit, on_text=None):
+    with local_request(generation_payload(prompt, limit)) as (response, start):
         return read_stream(response, start, on_text)

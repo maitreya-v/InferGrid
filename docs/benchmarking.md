@@ -24,6 +24,8 @@ Each run writes a timestamped folder under `results/benchmarks/`. Open the print
 | How do I run the optional CPU reference on the original Mac? | `python3 -m infergrid benchmark --backend cpu --slots 2` |
 | How do I test the code offline? | `python3 -m unittest discover -s tests -v` |
 
+For a direct measurement of time waiting to enter Ollama, run the [FIFO gateway comparison](gateway.md). The gateway measures its own queue. Ollama's internal queue remains unobserved.
+
 ## Workload
 
 The default sweep sends 20 requests at each of 1, 2, 4, 8 and 10 clients. One short Ollama warm-up precedes the sweep and is excluded. A barrier releases the first wave together. The benchmark replaces each finished request until all 20 have been dispatched, then waits for the remaining replies before advancing. This is a closed-loop load test. A slow response delays the next submission from that client.

@@ -1,0 +1,187 @@
+"""Exercise FIFO scheduling and real HTTP streams over local socket pairs."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, redirect_stdout
+import csv
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler
+from io import StringIO
+import json
+from pathlib import Path
+import socket
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from infergrid.cli import main, parse_args
+from infergrid.gateway.client import generate_via_gateway
+from infergrid.gateway.scheduler import QueueFull, Scheduler
+from infergrid.gateway.server import Handler
+from infergrid.metrics import percentile
+
+
+def await_queue(scheduler, depth):
+    deadline = monotonic() + 3
+    while scheduler.snapshot()["waiting"] != depth:
+        if monotonic() > deadline:
+            raise AssertionError(scheduler.snapshot())
+        sleep(0.001)
+
+
+class SchedulingTests(unittest.TestCase):
+    def test_fifo_full_queue_and_exact_handoff_time(self):
+        scheduler = Scheduler(1, 2)
+        order = []
+
+        def worker(label):
+            with scheduler.slot() as wait_ns:
+                order.append(label)
+                return wait_ns
+
+        with patch("infergrid.gateway.scheduler.perf_counter_ns", side_effect=[10, 20, 50, 90]), \
+                ThreadPoolExecutor(2) as pool:
+            with scheduler.slot() as wait:
+                self.assertEqual(wait, 0)
+                first = pool.submit(worker, 1)
+                await_queue(scheduler, 1)
+                second = pool.submit(worker, 2)
+                await_queue(scheduler, 2)
+                with self.assertRaises(QueueFull):
+                    worker(3)
+            self.assertEqual((first.result(), second.result()), (40, 70))
+        self.assertEqual(order, [1, 2])
+        self.assertEqual(scheduler.snapshot()["rejected"], 1)
+        self.assertEqual(scheduler.snapshot()["active"], 0)
+
+    def test_timeout_and_failure_return_capacity(self):
+        scheduler = Scheduler(2, 1)
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            with scheduler.slot(), scheduler.slot():
+                self.assertEqual(scheduler.snapshot()["active"], 2)
+                with self.assertRaises(TimeoutError), scheduler.slot(timeout=0):
+                    self.fail("Expired request admitted")
+                self.assertEqual(scheduler.snapshot()["waiting"], 0)
+                raise RuntimeError("failed")
+        self.assertEqual(scheduler.snapshot()["active"], 0)
+        self.assertEqual(scheduler.snapshot()["expired"], 1)
+
+    def test_cli_validation(self):
+        for args in (["serve", "--concurrency", "0"], ["serve", "--queue-size", "-1"],
+                     ["serve", "--port", "11434"], ["benchmark", "--port", "8000"]):
+            with self.subTest(args=args), \
+                    patch("sys.stderr", StringIO()), self.assertRaises(SystemExit):
+                parse_args(args)
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    def log_request(self, *args):
+        pass
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.prompts.append(data)
+        if data["prompt"] == "fail":
+            self.send_response(503)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"response":"Hello","done":false}\n')
+        if data["prompt"] == "pause":
+            self.server.resume.wait(3)
+        if data["prompt"] == "truncate":
+            return
+        final = dict(response="!", done=True, prompt_eval_count=12, eval_count=2,
+                     load_duration=0, prompt_eval_duration=1000, eval_duration=2000)
+        self.wfile.write(json.dumps(final).encode() + b"\n")
+
+
+class GatewayTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.server = SimpleNamespace(scheduler=Scheduler(1, 4), prompts=[], resume=Event())
+        self.pool = stack.enter_context(ThreadPoolExecutor(16))
+        stack.callback(self.server.resume.set)
+
+        def serve(sock, handler):
+            with sock:
+                handler(sock, ("127.0.0.1", 0), self.server)
+
+        def connect(connection):
+            handler = {8080: Handler, 11434: FakeOllama}[connection.port]
+            connection.sock, peer = socket.socketpair()
+            connection.sock.settimeout(5)
+            self.pool.submit(serve, peer, handler)
+
+        stack.enter_context(patch.object(HTTPConnection, "connect", connect))
+
+    def request(self, method, path, body=None):
+        with ExitStack() as stack:
+            client = HTTPConnection("127.0.0.1", 8080)
+            stack.callback(client.close)
+            client.request(method, path, json.dumps(body), {"Content-Type": "application/json"})
+            response = stack.enter_context(client.getresponse())
+            return response.status, json.load(response)
+
+    def test_first_chunk_arrives_before_completion_and_second_request_waits(self):
+        received = Event()
+        first = self.pool.submit(generate_via_gateway, 8080, "pause", 16, lambda text: received.set())
+        self.assertTrue(received.wait(2))
+        self.assertFalse(first.done())
+        second = self.pool.submit(generate_via_gateway, 8080, "next", 8)
+        await_queue(self.server.scheduler, 1)
+        status, state = self.request("GET", "/health")
+        self.assertEqual((status, state["active"], state["waiting"]), (200, 1, 1))
+        self.assertEqual(len(self.server.prompts), 1)
+        self.server.resume.set()
+        self.assertEqual(first.result()[1:], (0, 1, 4))
+        result, wait_ms, _, _ = second.result()
+        self.assertGreater(wait_ms, 0)
+        self.assertEqual(result.output_tokens, 2)
+        self.assertEqual(self.server.prompts[1]["options"]["num_predict"], 8)
+
+    def test_bad_requests_and_overload_do_not_reach_ollama(self):
+        for body in ([], {}, {"prompt": "unused", "keep_alive": 0},
+                     {"prompt": "unused", "options": {"num_predict": True}},
+                     {"prompt": "unused", "stream": False}):
+            self.assertEqual(self.request("POST", "/api/generate", body)[0], 400)
+        self.server.scheduler = Scheduler(1, 0)
+        with self.server.scheduler.slot(), self.assertRaisesRegex(RuntimeError, "429"):
+            generate_via_gateway(8080, "full", 8)
+        self.assertEqual(self.server.prompts, [])
+
+    def test_direct_and_gateway_use_identical_inputs(self):
+        from infergrid.backends.ollama import generate
+        generate("Compare outputs", 23)
+        generate_via_gateway(8080, "Compare outputs", 23)
+        self.assertEqual(self.server.prompts[0], self.server.prompts[1])
+
+    def test_upstream_errors_do_not_wedge_the_gateway(self):
+        for prompt, message in (("fail", "502"), ("truncate", "before")):
+            with self.assertRaisesRegex(RuntimeError, message):
+                generate_via_gateway(8080, prompt, 16)
+        self.assertEqual(generate_via_gateway(8080, "again", 16)[0].output_tokens, 2)
+
+    def test_benchmark_records_queue_times_and_excludes_warmup(self):
+        with TemporaryDirectory() as tmp, patch("infergrid.cli.Path.cwd", return_value=Path(tmp)), \
+                redirect_stdout(StringIO()) as out:
+            main(["benchmark", "--backend", "gateway", "--clients", "1", "3", "--requests", "5"])
+            directory, = (Path(tmp) / "results/benchmarks").glob("gateway_*")
+            self.assertEqual(len(self.server.prompts), 11)
+            self.assertIn("Short p95", out.getvalue())
+            self.assertEqual(json.loads((directory / "run.json").read_text())["gateway_concurrency"], 1)
+            with (directory / "requests.csv").open() as file:
+                rows = list(csv.DictReader(file))
+            self.assertEqual(len(rows), 10)
+            for row in rows:
+                self.assertLessEqual(float(row["gateway_queue_ms"]), float(row["ttft_ms"]))
+                self.assertEqual(row["slot_wait_ms"], "")
+            with (directory / "summary.csv").open() as file:
+                waits = [float(r["gateway_queue_ms"]) for r in rows if r["clients"] == "1"]
+                self.assertEqual(float(next(csv.DictReader(file))["p95_gateway_queue_ms"]),
+                                 percentile(waits, 95))
+            self.assertIn("Queue p95", (directory / "report.html").read_text())

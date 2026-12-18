@@ -13,7 +13,8 @@ class Measurement:
     output_tokens: int
     prefill_ms: float
     stop_reason: str
-    slot_wait_ms: float | None = None  # Only observed for our own CPU worker pool.
+    slot_wait_ms: float | None = None  # CPU worker pool only
+    gateway_queue_ms: float | None = None  # Admission wait, excluding Ollama's internal queue
 
 
 def percentile(values, p):
@@ -51,8 +52,8 @@ def summarize(rows, reference):
                      wall_ms=wall_ms, output_tokens=outputs,
                      requests_per_s=len(ok) * 1000 / wall_ms if wall_ms else None,
                      tokens_per_s=outputs * 1000 / wall_ms if wall_ms else None)
-        for field in ("latency_ms", "ttft_ms", "excess_ttft_ms", "slot_wait_ms"):
-            samples = [r[field] for r in ok if r[field] is not None]
+        for field in ("latency_ms", "ttft_ms", "excess_ttft_ms", "slot_wait_ms", "gateway_queue_ms"):
+            samples = [r[field] for r in ok if r.get(field) is not None]
             for p in (50, 95, 99):
                 stats[f"p{p}_{field}"] = percentile(samples, p) if len(samples) == len(ok) else None
         summaries.append(stats)

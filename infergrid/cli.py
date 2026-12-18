@@ -8,6 +8,7 @@ from threading import BrokenBarrierError
 from .backends.ollama import MODEL, generate
 from .benchmarks import experiments, load
 from .benchmarks.workloads import PROMPT
+from .gateway import DEFAULT_PORT
 
 
 def repeat_count(value):
@@ -15,6 +16,13 @@ def repeat_count(value):
     if not 1 <= count <= 50:
         raise argparse.ArgumentTypeError("choose between 1 and 50 repeats")
     return count
+
+
+def gateway_port(value):
+    port = int(value)
+    if not 1 <= port <= 65535 or port == 11434:
+        raise argparse.ArgumentTypeError("choose a port from 1 to 65535 other than Ollama's 11434")
+    return port
 
 
 def parse_args(argv=None):
@@ -31,17 +39,31 @@ def parse_args(argv=None):
     experiment.add_argument("--repeats", type=repeat_count, default=5)
 
     commands.add_parser("cpu-reference", help="reproduce CPU examples on the original Mac")
+    server = commands.add_parser("serve", help="run the local FIFO gateway in front of Ollama")
+    server.add_argument("--port", type=gateway_port, default=DEFAULT_PORT)
+    server.add_argument("--concurrency", type=int, default=4, help="active generation limit (default 4)")
+    server.add_argument("--queue-size", type=int, default=64, help="waiting capacity (default 64)")
+
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
     benchmark.add_argument("--clients", nargs="+", type=int, default=[1, 2, 4, 8, 10],
                            help="max outstanding requests at each level (default 1 2 4 8 10)")
     benchmark.add_argument("--requests", type=int, default=20, help="requests per level (default 20)")
     benchmark.add_argument("--workload", choices=["mixed", "uniform"], default="mixed")
     benchmark.add_argument("--seed", type=int, default=42)
-    benchmark.add_argument("--backend", choices=["ollama", "cpu"], default="ollama")
+    benchmark.add_argument("--backend", choices=["ollama", "gateway", "cpu"], default="ollama")
     benchmark.add_argument("--slots", type=int, help="Ollama parallelism label only, or CPU pool size (default 2 on CPU)")
+    benchmark.add_argument("--port", type=gateway_port, help="local gateway port (default 8080)")
     args = parser.parse_args(argv)
+    if args.command == "serve" and (args.concurrency < 1 or args.queue_size < 0):
+        server.error("use positive --concurrency and nonnegative --queue-size")
     if args.command != "benchmark":
         return args
+    if args.backend == "gateway":
+        args.port = args.port or DEFAULT_PORT
+    elif args.port is not None:
+        benchmark.error("--port requires --backend gateway")
+    else:
+        del args.port
     if not 1 <= min(args.clients) <= max(args.clients) <= args.requests:
         benchmark.error("each client count must be positive and no larger than --requests")
     if len(set(args.clients)) != len(args.clients):
@@ -79,6 +101,9 @@ def main(argv=None):
         elif args.command == "cpu-reference":
             from .benchmarks import cpu_reference
             cpu_reference.run(output / "experiments")
+        elif args.command == "serve":
+            from .gateway.server import serve
+            serve(args.port, args.concurrency, args.queue_size)
         elif args.command == "benchmark":
             load.run(args, output / "benchmarks")
     except (OSError, HTTPException, RuntimeError, ValueError, BrokenBarrierError) as error:

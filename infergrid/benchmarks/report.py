@@ -61,11 +61,14 @@ def timeline(rows):
     for r in sorted(rows, key=lambda row: row["start_ms"]):
         start, first, end = r["start_ms"], r["first_ms"], r["end_ms"]
         if r["success"]:
-            acquired = start + (r["slot_wait_ms"] or 0)
+            wait = r.get("gateway_queue_ms")
+            acquired = start + (wait if wait is not None else r["slot_wait_ms"] or 0)
             marks = bar("wait", start, acquired) if acquired > start else ""
             marks += bar("prefill", acquired, first) + bar("output", first, end)
             tip = (f'Start {start:.1f} ms, first text {first:.1f} ms, finish {end:.1f} ms. '
                    f'{r["prompt_tokens"]} input, {r["output_tokens"]} output tokens.')
+            if wait is not None:
+                tip += f' Gateway queue {wait:.1f} ms.'
             if r["slot_wait_ms"] is not None:
                 tip += f' Wait for slot {r["slot_wait_ms"]:.1f} ms.'
         else:
@@ -89,6 +92,14 @@ def render(config, records, summaries):
     description = ("Wait measures time spent acquiring a CPU slot." if cpu else
                    "Extra TTFT is the increase over the median for the same request type with one client, "
                    "clamped at zero. Queueing, cache reuse and compute contention can all affect it.")
+    gateway = config["backend"] == "gateway"
+    if gateway:
+        source = (f"FIFO gateway · {config['gateway_concurrency']} active · "
+                  f"{config['gateway_queue_size']} waiting capacity · Ollama slots {slots} (label)")
+        wait, label = "gateway_queue_ms", "Queue p95"
+        description = ("Queue p95 measures waiting inside InferGrid. Ollama can also queue requests "
+                       "after admission. The orange segment shows the measured duration aligned to "
+                       "client dispatch, which precedes arrival at the gateway.")
     sections = [f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>InferGrid · Inference under load</title><style>{STYLE}</style></head><body><main>
@@ -106,6 +117,8 @@ latency at the 95th percentile. Compare it with output tokens per second as clie
     sections.append('<h2>Request timelines</h2><p>Each row starts at dispatch. Read across to see when '
                     'text first arrived and when the request finished. Each group uses its own time scale.</p>')
     legend = [("wait", "Waiting for CPU slot")] if cpu else []
+    if gateway:
+        legend.append(("wait", "Gateway queue"))
     legend += [("prefill", "Until first text"), ("output", "First text to finish")]
     if any(not r["success"] for r in records):
         legend.append(("error", "Failed request"))

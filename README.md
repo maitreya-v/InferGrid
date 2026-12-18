@@ -16,6 +16,22 @@ The benchmark runs the same mix of requests at 1, 2, 4, 8 and 10 concurrent clie
 
 To compare parallelism settings, configure `OLLAMA_NUM_PARALLEL` when starting Ollama. Pass the matching value to the benchmark with `--slots`. **For Ollama, this flag only labels the run.** InferGrid cannot verify or change the server setting.
 
+## Measure gateway queue time
+
+Start the local FIFO gateway in a separate terminal with Ollama already running.
+
+```sh
+python3 -m infergrid serve --concurrency 4
+```
+
+Run the same benchmark through the gateway from the repository root.
+
+```sh
+python3 -m infergrid benchmark --backend gateway --requests 100
+```
+
+Compare **Short p95** and **tok/s** with the direct run. **Q p95** shows time waiting for a gateway slot. See the [gateway guide](docs/gateway.md) for configuration, overload behavior and a matched comparison.
+
 ## Example results
 
 On a MacBook Air M5 with Qwen 2.5 0.5B, the run labeled eight slots delivered 25% more output tokens per second at ten clients. Median time to first text dropped by 360 ms, while the slowest requests took longer to finish at the 95th percentile.
@@ -34,6 +50,7 @@ Each row covers 100 mixed requests at ten clients from one sweep. Results can va
 | [infergrid/cli.py](infergrid/cli.py) | Command-line options and dispatch |
 | [infergrid/backends/](infergrid/backends/) | Ollama streaming client and optional local llama.cpp CPU backend |
 | [infergrid/benchmarks/](infergrid/benchmarks/) | Workloads, experiments, load tests and HTML reports |
+| [infergrid/gateway/](infergrid/gateway/) | Streaming HTTP server, FIFO admission and queue timing |
 | [infergrid/metrics.py](infergrid/metrics.py) | Latency percentiles, throughput and timing summaries |
 | [tests/](tests/) | Offline tests |
 | [examples/cpu/](examples/cpu/) | Recorded CPU measurements and token trace |
