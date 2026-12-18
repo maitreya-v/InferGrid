@@ -1,37 +1,15 @@
 """Measure how length, model loading and concurrent requests affect Qwen."""
 
-import argparse
 import csv
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
-from http.client import HTTPException
-from pathlib import Path
 from statistics import median
-from threading import Barrier, BrokenBarrierError
+from threading import Barrier
 from time import perf_counter_ns
 
-from observe import MODEL, generate, unload
-
-
-# Each request has a different three-digit label near the start of the prompt.
-# This limits reuse of the long passage from a previous request.
-def prompt_for(label, long_input=False):
-    passage = ("A small red boat crossed the lake. " * 48 + "\n") if long_input else ""
-    return (f"Run {label:03}.\n{passage}"
-            "List the numbers from 1 to 100, separated by commas. Begin with 1.")
-
-
-CASES = [("short", 16), ("long", 16), ("short", 64), ("long", 64)]
-
-
-def length_cases(repeats):
-    # Rotate the order so one case does not always go first.
-    for trial in range(1, repeats + 1):
-        shift = (trial - 1) % len(CASES)
-        for i, (size, limit) in enumerate(CASES[shift:] + CASES[:shift]):
-            label = 100 + (trial - 1) * len(CASES) + i
-            yield trial, size, limit, label
+from ..backends.ollama import MODEL, generate, unload
+from .workloads import CASES, length_cases, prompt_for
 
 
 def measure_lengths(repeats):
@@ -43,9 +21,8 @@ def measure_lengths(repeats):
                    label=label, **asdict(result))
 
 
-def save_rows(rows, name):
-    directory = Path(__file__).parent / "results"
-    directory.mkdir(exist_ok=True)
+def save_rows(rows, name, directory):
+    directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     path = directory / f"ollama_{name}_{stamp}.csv"
     with path.open("x", newline="") as file:
@@ -133,31 +110,14 @@ def summarize_modes(rows, suite):
             print("Some outputs differed from the cap of 32. Check actual counts in the CSV.")
 
 
-def repeat_count(value):
-    count = int(value)
-    if not 1 <= count <= 50:
-        raise argparse.ArgumentTypeError("choose between 1 and 50 repeats")
-    return count
+SUITES = {"lengths": measure_lengths, "starts": measure_starts, "pairs": measure_pairs}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    suites = {"lengths": measure_lengths, "starts": measure_starts, "pairs": measure_pairs}
-    parser.add_argument("suite", nargs="?", choices=suites, default="lengths",
-                        help="lengths (default), starts (unloads Qwen each trial), or pairs")
-    parser.add_argument("--repeats", type=repeat_count, default=5)
-    args = parser.parse_args()
-    print(f"{MODEL}  |  {args.suite}  |  {args.repeats} trials", flush=True)
-    try:
-        rows = list(suites[args.suite](args.repeats))
-    except (OSError, HTTPException, RuntimeError, ValueError, BrokenBarrierError) as error:
-        raise SystemExit(str(error)) from error
-    if args.suite == "lengths":
+def run(suite, repeats, directory):
+    print(f"{MODEL}  |  {suite}  |  {repeats} trials", flush=True)
+    rows = list(SUITES[suite](repeats))
+    if suite == "lengths":
         summarize(rows)
     else:
-        summarize_modes(rows, args.suite)
-    save_rows(rows, args.suite)
-
-
-if __name__ == "__main__":
-    main()
+        summarize_modes(rows, suite)
+    save_rows(rows, suite, directory)

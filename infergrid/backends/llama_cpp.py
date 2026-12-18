@@ -27,7 +27,7 @@ def load_library():
     if (sys.platform != "darwin" or platform.machine() != "arm64"
             or not library.is_file() or hashlib.sha256(library.read_bytes()).hexdigest() != BUILD):
         raise RuntimeError("This CPU example requires the original arm64 llama.cpp build ac4cdde. "
-                           "Use phase1/observe.py with Ollama instead.")
+                           "Use python3 -m infergrid observe with Ollama instead.")
     if not WEIGHTS.is_file() or not SYSTEM.is_file():
         raise RuntimeError("The original Qwen 2.5 0.5B model files are unavailable. Use Ollama.")
     for name in ("ggml-base", "ggml-blas", "ggml-cpu", "ggml-metal", "ggml"):

@@ -1,0 +1,59 @@
+"""Request measurements, latency percentiles and throughput summaries."""
+
+from dataclasses import dataclass
+from math import floor
+from statistics import median
+
+
+@dataclass(frozen=True)
+class Measurement:
+    first_ns: int
+    prompt_tokens: int
+    cached_tokens: int | None
+    output_tokens: int
+    prefill_ms: float
+    stop_reason: str
+    slot_wait_ms: float | None = None  # Only observed for our own CPU worker pool.
+
+
+def percentile(values, p):
+    """Linear interpolation between ordered samples. Empty groups have no latency."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * p / 100
+    lo = floor(position)
+    hi = min(lo + 1, len(ordered) - 1)
+    return ordered[lo] + (position - lo) * (ordered[hi] - ordered[lo])
+
+
+def baseline(rows):
+    """Single-client first-text latency for each class with successful samples."""
+    return {kind: median(r["ttft_ms"] for r in rows if r["success"] and r["kind"] == kind)
+            for kind in {r["kind"] for r in rows if r["success"]}}
+
+
+def summarize(rows, reference):
+    """Failures occupy wall time but contribute neither throughput nor latency samples."""
+    wall_ms = max(r["end_ms"] for r in rows) - min(r["start_ms"] for r in rows)
+    for r in rows:
+        typical = reference.get(r["kind"])
+        # This includes compute contention and cache effects as well as possible queueing.
+        r["excess_ttft_ms"] = (max(0.0, r["ttft_ms"] - typical)
+                               if r["success"] and typical is not None else None)
+    summaries = []
+    for kind in ["all", *sorted({r["kind"] for r in rows})]:
+        group = rows if kind == "all" else [r for r in rows if r["kind"] == kind]
+        ok = [r for r in group if r["success"]]
+        outputs = sum(r["output_tokens"] for r in ok)
+        stats = dict(clients=rows[0]["clients"], kind=kind, requests=len(group),
+                     succeeded=len(ok), success_pct=100 * len(ok) / len(group),
+                     wall_ms=wall_ms, output_tokens=outputs,
+                     requests_per_s=len(ok) * 1000 / wall_ms if wall_ms else None,
+                     tokens_per_s=outputs * 1000 / wall_ms if wall_ms else None)
+        for field in ("latency_ms", "ttft_ms", "excess_ttft_ms", "slot_wait_ms"):
+            samples = [r[field] for r in ok if r[field] is not None]
+            for p in (50, 95, 99):
+                stats[f"p{p}_{field}"] = percentile(samples, p) if len(samples) == len(ok) else None
+        summaries.append(stats)
+    return summaries

@@ -4,13 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime
 import json
-from pathlib import Path
 from statistics import median
 from threading import Barrier
 
-from _local_llama import backend, context, load_model
-from experiments import CASES, length_cases, prompt_for
-from observe import MODEL, PROMPT
+from ..backends.llama_cpp import backend, context, load_model
+from .workloads import CASES, PROMPT, length_cases, prompt_for
+from ..backends.ollama import MODEL
 
 REPEATS = 5
 
@@ -102,9 +101,9 @@ def pairs(directory, runners):
         print(f"{mode:10} pair           wall {wall:6.1f} ms")
 
 
-def main():
+def run(output):
     with backend() as lib:
-        directory = Path(__file__).parent / "results" / datetime.now().strftime("cpu_%Y%m%d-%H%M%S-%f")
+        directory = output / datetime.now().strftime("cpu_%Y%m%d-%H%M%S-%f")
         directory.mkdir(parents=True)
         with load_model(lib) as (model, _), context(lib, model) as (run, _):
             trace_and_lengths(directory, run)
@@ -112,10 +111,3 @@ def main():
         with load_model(lib) as (model, _), context(lib, model) as (one, _), context(lib, model) as (two, _):
             pairs(directory, (one, two))
     print(f"Saved CPU measurements to {directory}")
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, RuntimeError, ValueError) as error:
-        raise SystemExit(str(error)) from error

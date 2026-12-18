@@ -1,5 +1,14 @@
+# Python
 __pycache__/
 *.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Local measurements and generated reports
+/results/
+
+# macOS
 .DS_Store
-phase1/results/ollama_*.csv
-phase1/results/cpu_*/

@@ -1,15 +1,13 @@
 """Watch a single local Ollama response and measure its two inference stages."""
 
-import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection
 import json
 from time import perf_counter_ns
 
 
 MODEL = "qwen2.5:0.5b"
-PROMPT = "Repeat this sentence exactly: Inference generates one token at a time."
 NS_PER_MS = 1_000_000
 
 
@@ -110,29 +108,3 @@ def generate(prompt, limit, on_text=None):
     }
     with local_request(payload) as (response, start):
         return read_stream(response, start, on_text)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("prompt", nargs="?", default=PROMPT)
-    parser.add_argument("--tokens", type=int, default=48, help="maximum output tokens")
-    args = parser.parse_args()
-
-    print(f"Prompt  {args.prompt}\n{MODEL}  ", end="", flush=True)
-    try:
-        result = generate(args.prompt, args.tokens, lambda text: print(text, end="", flush=True))
-    except (OSError, HTTPException, RuntimeError, ValueError) as error:
-        raise SystemExit(f"\n{error}") from error
-
-    cache = "unknown" if result.cached_tokens is None else result.cached_tokens
-    print(f"\n\nInput     {result.prompt_tokens} tokens ({cache} cached)")
-    print(f"Output    {result.output_tokens} tokens (finish: {result.stop_reason})")
-    print(f"\nServer    Load {result.load_ms:.1f} ms  |  Prefill {result.prefill_ms:.1f} ms"
-          f"  |  Decode {result.decode_ms:.1f} ms")
-    print(f"Client    First text {result.ttft_ms:.1f} ms  |  Finished {result.latency_ms:.1f} ms")
-    if result.tokens_per_second is not None:
-        print(f"Speed     {result.tokens_per_second:.1f} output tokens/s during generation")
-
-
-if __name__ == "__main__":
-    main()
