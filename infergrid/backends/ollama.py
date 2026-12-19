@@ -6,7 +6,7 @@ from http.client import HTTPConnection
 import json
 from time import perf_counter_ns
 
-from .endpoints import address
+from .endpoints import Unavailable, address
 
 MODEL = "qwen2.5:0.5b"
 NS_PER_MS = 1_000_000
@@ -83,15 +83,16 @@ def local_request(payload, *, gateway_port=None, worker_port=11434, budget_ms=No
         with client.getresponse() as response:
             if response.status != 200:
                 detail = response.read(1024).decode(errors="replace")
-                raise RuntimeError(f"{target} HTTP {response.status}: {detail}")
+                error = Unavailable if response.status in (502, 503, 504) else RuntimeError
+                raise error(f"{target} HTTP {response.status}: {detail}")
             yield response, start
     except (ConnectionRefusedError, PermissionError) as error:
         if isinstance(port, str):
-            raise RuntimeError(f"Cannot reach {target} at {port}") from error
+            raise Unavailable(f"Cannot reach {target} at {port}") from error
         if gateway_port:
             raise RuntimeError(f"Cannot reach InferGrid on port {port}. "
                                f"Start 'python3 -m infergrid serve --port {port}'.") from error
-        raise RuntimeError(
+        raise Unavailable(
             f"Cannot reach local Ollama on port {port} ({error}). "
             f"Check the worker or start 'OLLAMA_HOST=127.0.0.1:{port} ollama serve'."
         ) from error

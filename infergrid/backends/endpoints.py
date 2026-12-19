@@ -3,6 +3,10 @@
 import re
 
 
+class Unavailable(RuntimeError):
+    """Worker could not accept a request. The gateway can try another endpoint."""
+
+
 def endpoint(value):
     """Preserve integer identities for local workers and canonicalize DNS names."""
     text = str(value).lower()

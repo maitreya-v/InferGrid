@@ -6,7 +6,7 @@ import json
 import re
 from time import perf_counter_ns
 
-from .endpoints import address
+from .endpoints import Unavailable, address
 from .ollama import generation_payload, read_stream
 
 MODEL = "mlx-community/Qwen2.5-0.5B-Instruct-4bit"
@@ -74,7 +74,8 @@ def request(payload, worker, model):
         client.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
         with client.getresponse() as response:
             if response.status != 200:
-                raise RuntimeError(f"vLLM HTTP {response.status}")
+                error = Unavailable if response.status in (502, 503, 504) else RuntimeError
+                raise error(f"vLLM HTTP {response.status}")
             yield events(response), start
     finally:
         client.close()

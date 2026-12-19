@@ -85,7 +85,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.prompts.append(data)
         self.server.destinations.append(self.server.port)
-        if data["prompt"] == "fail":
+        if data["prompt"] == "fail" or (data["prompt"] == "retry" and self.server.port == 11434):
             self.send_response(503)
             self.end_headers()
             return
@@ -285,6 +285,25 @@ class GatewayTests(unittest.TestCase):
         with self.server.scheduler.slot(), self.assertRaisesRegex(RuntimeError, "429"):
             generate_via_gateway(8080, "full", 8)
         self.assertEqual(self.server.prompts, [])
+
+    def test_fail_over_once_before_headers_never_after_stream_start(self):
+        self.server.router = Router([11434, 11435])
+        reply = generate_via_gateway(8080, "retry", 8)
+        self.assertEqual(reply.worker_port, 11435)
+        self.assertEqual(self.server.destinations, [11434, 11435])
+        with self.assertRaisesRegex(RuntimeError, "before"):
+            generate_via_gateway(8080, "truncate", 8)
+        self.assertEqual(self.server.destinations, [11434, 11435, 11434])
+        self.assertEqual(self.server.scheduler.snapshot()["active"], 0)
+
+    def test_no_workers_not_ready_and_capacity_recovers(self):
+        self.server.router.reconcile([])
+        self.assertEqual(self.request("GET", "/ready")[0], 503)
+        with self.assertRaisesRegex(RuntimeError, "503"):
+            generate_via_gateway(8080, "next", 8)
+        self.server.router.reconcile([11435])
+        self.assertEqual(self.request("GET", "/ready")[0], 200)
+        self.assertEqual(generate_via_gateway(8080, "next", 8).worker_port, 11435)
 
     def test_direct_and_gateway_use_identical_inputs(self):
         from infergrid.backends.ollama import generate

@@ -44,6 +44,9 @@ def parse_args(argv=None):
     server = commands.add_parser("serve", help="run the inference gateway")
     server.add_argument("--bind", default="127.0.0.1", choices=("127.0.0.1", "0.0.0.0"))
     server.add_argument("--port", type=gateway_port, default=DEFAULT_PORT)
+    server.add_argument("--discover", type=endpoint, metavar="DNS:PORT",
+                        help="poll a headless Service for ready IPv4 workers")
+    server.add_argument("--health-interval", type=int, default=5, help="seconds between probes (0 disables)")
     server.add_argument("--routing", choices=ROUTING_POLICIES, default="round-robin")
 
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
@@ -93,6 +96,13 @@ def parse_args(argv=None):
             compare.error("--routes requires --workers and at least two distinct routing strategies")
     if args.command in ("serve", "compare"):
         cmd = server if args.command == "serve" else compare
+        if cmd is server:
+            if not 0 <= args.health_interval <= 3600:
+                cmd.error("--health-interval must be 0 to 3600 seconds")
+            if args.discover is not None:
+                if args.workers or not args.health_interval or not isinstance(args.discover, str):
+                    cmd.error("--discover needs DNS:PORT, enabled probes and no --workers")
+                args.workers = [args.discover]
         if args.workers is not None:
             if len(args.workers) != len(set(args.workers)):
                 cmd.error("provide distinct worker ports from 1 through 65535")
@@ -179,7 +189,7 @@ def main(argv=None):
             from .gateway.server import serve
             serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms,
                   workers=args.workers, routing=args.routing, bind=args.bind, engine=args.engine, model=args.model,
-                  predictive=args.predictive)
+                  predictive=args.predictive, discover=args.discover, health_interval=args.health_interval)
         elif args.command == "compare":
             from .benchmarks.compare import run
             run(args, output / "comparisons")

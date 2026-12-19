@@ -63,6 +63,7 @@ class Scheduler:
                         concurrency=self.concurrency, queue_size=self.queue_size,
                         active=len(self._active), predictive=self.predictive, infeasible=self._infeasible,
                         waiting=len(self._waiting),
+                        pending_work_seconds=sum(t.cost_ns for t in self._waiting) / 1e9,
                         rejected=self._rejected, expired=self._expired)
 
     def _feasible(self, candidate, now):

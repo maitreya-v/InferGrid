@@ -5,12 +5,16 @@ from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Thread
+from time import perf_counter_ns
 
 from ..backends import vllm
+from ..backends.endpoints import Unavailable
 from ..backends.ollama import MODEL, generation_payload, local_request
 from . import DEFAULT_AGING_MS, DEFAULT_WORKERS
 from .chat import ChatStream, parse_chat
-from .routing import Router
+from .discovery import Monitor
+from .routing import NoWorker, Router
+from .telemetry import Telemetry
 from .scheduler import Infeasible, QueueFull, Scheduler, estimate_cost_ns
 
 MAX_BODY = 64 * 1024
@@ -50,7 +54,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/health":
+        if self.path == "/metrics":
+            body = self.server.telemetry.render(self.server.scheduler, self.server.router)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/ready":
+            count = len(self.server.router.ports)
+            self.reply(200 if count else 503, {"ready_workers": count})
+        elif self.path == "/health":
             self.reply(200, {**self.server.scheduler.snapshot(), **self.server.router.snapshot()})
         else:
             self.reply(404, {"error": "Unknown endpoint"})
@@ -83,13 +97,20 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError) as exc:
             return self.reply(400, {"error": str(exc)})
 
+        self.begin = perf_counter_ns()
+        self.budget = budget
+        self.metrics = getattr(self.server, "telemetry", None)
+        if self.metrics and budget:
+            self.metrics.increment("budgeted")
         scheduler = self.server.scheduler
         cost_ns = estimate_cost_ns(payload["prompt"], payload["options"]["num_predict"])
         try:
             with scheduler.slot(cost_ns=cost_ns, budget_ms=budget) as wait_ns:
-                with self.server.router.reserve(cost_ns, prompt=payload["prompt"],
-                                                output_limit=payload["options"]["num_predict"]) as assignment:
-                    self.forward(payload, wait_ns, cost_ns, assignment)
+                self.dispatch(payload, wait_ns, cost_ns)
+        except NoWorker:
+            if self.metrics:
+                self.metrics.increment("errors")
+            self.reply(503, {"error": "No ready inference worker"})
         except Infeasible:
             self.reply(429, {"error": "Predicted deadline miss"})
         except QueueFull:
@@ -99,62 +120,98 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
-    def forward(self, payload, wait_ns, cost_ns, assignment):
-        started = False
-        try:
-            engine = getattr(self.server, "engine", "ollama")
-            model = getattr(self.server, "model", MODEL)
-            source = (vllm.request(payload, assignment.port, model) if engine == "vllm"
-                      else local_request(payload, worker_port=assignment.port))
-            with source as (upstream, _):
-                started = True
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream" if self.chat else "application/x-ndjson")
-                self.send_header("X-InferGrid-Engine", engine)
-                self.send_header("X-InferGrid-Model", model)
-                self.send_header("X-InferGrid-Queue-Ns", str(wait_ns))
-                router = self.server.router
-                self.send_header("X-InferGrid-Routing", router.policy)
-                self.send_header("X-InferGrid-Workers", ",".join(map(str, router.ports)))
-                self.send_header("X-InferGrid-Worker", str(assignment.port))
-                self.send_header("X-InferGrid-Prefix-Tokens", str(assignment.prefix_tokens))
-                self.send_header("X-InferGrid-Active-Before", str(assignment.active_before))
-                self.send_header("X-InferGrid-Work-Before-Ns", str(assignment.work_ns_before))
-                self.send_header("X-InferGrid-Static-Before-Ns", str(assignment.static_ns_before))
-                scheduler = self.server.scheduler
-                self.send_header("X-InferGrid-Concurrency", str(scheduler.concurrency))
-                self.send_header("X-InferGrid-Predictive", str(int(scheduler.predictive)))
-                self.send_header("X-InferGrid-Queue-Size", str(scheduler.queue_size))
-                self.send_header("X-InferGrid-Policy", scheduler.policy)
-                self.send_header("X-InferGrid-Cost-Ns", str(cost_ns))
-                if scheduler.aging_ms is not None:
-                    self.send_header("X-InferGrid-Aging-Ms", str(scheduler.aging_ms))
-                self.end_headers()
-                for line in upstream:
-                    if assignment.stream is not None:
-                        router.observe(assignment, line)
-                    # BaseHTTPRequestHandler's default writer sends immediately.
-                    if self.chat:
-                        event = json.loads(line)
-                        if not isinstance(event, dict) or "error" in event:
-                            raise RuntimeError("Invalid chat stream")
-                        self.wfile.write(self.chat.encode(event))
-                    else:
-                        self.wfile.write(line)
-        except (OSError, HTTPException, RuntimeError, ValueError, KeyError) as exc:
-            if not started:
-                self.reply(502, {"error": f"{engine} worker {assignment.port} unavailable: {exc}"})
-            # Once headers are sent, close the stream. The client requires a final
-            # done event and will record a truncated stream as a failed request.
+    def dispatch(self, payload, wait_ns, cost_ns):
+        router = self.server.router
+        engine = getattr(self.server, "engine", "ollama")
+        model = getattr(self.server, "model", MODEL)
+        excluded = set()
+        for attempt in range(2):
+            with router.reserve(cost_ns, prompt=payload["prompt"], exclude=excluded,
+                                output_limit=payload["options"]["num_predict"]) as assignment:
+                started = False
+                if attempt and self.metrics:
+                    self.metrics.increment("retries")
+                try:
+                    source = (vllm.request(payload, assignment.port, model) if engine == "vllm"
+                              else local_request(payload, worker_port=assignment.port))
+                    with source as (upstream, _):
+                        started = True
+                        self.stream_headers(assignment, engine, model, wait_ns, cost_ns)
+                        self.forward(upstream, assignment, wait_ns)
+                    return
+                except (OSError, HTTPException, RuntimeError, ValueError, KeyError, RecursionError) as exc:
+                    transient = isinstance(exc, (Unavailable, ConnectionRefusedError, ConnectionResetError,
+                                                  HTTPException, TimeoutError))
+                    if not started and transient and not attempt and len(router.ports) > 1:
+                        excluded.add(assignment.port)
+                        continue
+                    if self.metrics:
+                        self.metrics.increment("errors")
+                    if not started:
+                        self.reply(502, {"error": f"{engine} worker {assignment.port} unavailable"})
+                    # Closing an incomplete response signals failure. Never replay streamed text.
+                    return
+
+    def stream_headers(self, assignment, engine, model, wait_ns, cost_ns):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream" if self.chat else "application/x-ndjson")
+        self.send_header("X-InferGrid-Engine", engine)
+        self.send_header("X-InferGrid-Model", model)
+        self.send_header("X-InferGrid-Queue-Ns", str(wait_ns))
+        router = self.server.router
+        self.send_header("X-InferGrid-Routing", router.policy)
+        self.send_header("X-InferGrid-Workers", ",".join(map(str, assignment.members)))
+        self.send_header("X-InferGrid-Worker", str(assignment.port))
+        self.send_header("X-InferGrid-Prefix-Tokens", str(assignment.prefix_tokens))
+        self.send_header("X-InferGrid-Active-Before", str(assignment.active_before))
+        self.send_header("X-InferGrid-Work-Before-Ns", str(assignment.work_ns_before))
+        self.send_header("X-InferGrid-Static-Before-Ns", str(assignment.static_ns_before))
+        scheduler = self.server.scheduler
+        self.send_header("X-InferGrid-Concurrency", str(scheduler.concurrency))
+        self.send_header("X-InferGrid-Predictive", str(int(scheduler.predictive)))
+        self.send_header("X-InferGrid-Queue-Size", str(scheduler.queue_size))
+        self.send_header("X-InferGrid-Policy", scheduler.policy)
+        self.send_header("X-InferGrid-Cost-Ns", str(cost_ns))
+        if scheduler.aging_ms is not None:
+            self.send_header("X-InferGrid-Aging-Ms", str(scheduler.aging_ms))
+        self.end_headers()
+
+    def forward(self, upstream, assignment, wait_ns):
+        first = None
+        for line in upstream:
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if not isinstance(event, dict) or "error" in event:
+                raise RuntimeError("Invalid generation stream")
+            if event.get("response") and first is None:
+                first = perf_counter_ns()
+            done = event.get("done") is True
+            if done and (first is None or type(event.get("eval_count")) is not int
+                         or event["eval_count"] < 1 or type(event.get("prompt_eval_count")) is not int):
+                raise RuntimeError("Incomplete worker response")
+            if assignment.stream is not None:
+                self.server.router.observe(assignment, event)
+            self.wfile.write(self.chat.encode(event) if self.chat else line)
+            if done:
+                if self.metrics:
+                    self.metrics.complete(event=event, latency=(perf_counter_ns() - self.begin) / 1e9,
+                                          first=(first - self.begin) / 1e9, wait=wait_ns / 1e9,
+                                          budget=self.budget, predicted=assignment.prefix_tokens)
+                return
+        raise RuntimeError("Worker stream ended prematurely")
 
 
 class Gateway(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
-                 *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL, predictive=False):
+                 *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama",
+                 model=MODEL, predictive=False, discover=None, health_interval=0):
         self.engine, self.model = engine, vllm.model_name(model)
         self.router = Router(workers, routing)
+        self.telemetry = Telemetry()
+        self.monitor = Monitor(self.router, engine, model, health_interval, discover) if health_interval else None
         if port in self.router.ports:
             raise ValueError("The gateway and its workers need different ports")
         self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms, predictive=predictive)
@@ -178,12 +235,19 @@ def temporary_gateway(concurrency, queue_size, policy, aging_ms, **routing_optio
 
 
 def serve(port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
-          *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL, predictive=False):
+          *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama",
+          model=MODEL, predictive=False, discover=None, health_interval=0):
     with Gateway(port, concurrency, queue_size, policy, aging_ms, workers=workers, routing=routing,
-                 bind=bind, engine=engine, model=model, predictive=predictive) as gateway:
+                 bind=bind, engine=engine, model=model, predictive=predictive,
+                 discover=discover, health_interval=health_interval) as gateway:
         print(f"{policy.upper()} gateway at http://{bind}:{port} | {concurrency} active | "
               f"{queue_size} waiting | {engine} {model} | {routing} on {list(workers)}", flush=True)
         try:
+            if gateway.monitor:
+                gateway.monitor.start()
             gateway.serve_forever()
         except KeyboardInterrupt:
             print("Gateway stopped.")
+        finally:
+            if gateway.monitor:
+                gateway.monitor.close()

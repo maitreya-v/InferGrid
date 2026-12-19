@@ -38,6 +38,11 @@ class Assignment:
     stream: StreamProgress | None = None
     prefix_tokens: int = 0
     keys: tuple[bytes, ...] = ()
+    members: tuple[int | str, ...] = ()
+
+
+class NoWorker(Exception):
+    """No eligible backend can take this request."""
 
 
 class Router:
@@ -56,6 +61,13 @@ class Router:
         self._cursor = 0
         self._lock = Lock()
 
+    def reconcile(self, ports):
+        """Remove drained identities. In-flight reservations retain the original worker object."""
+        with self._lock:
+            self.ports = tuple(ports)
+            self._workers = {p: self._workers.get(p) or _Worker(p) for p in self.ports}
+            self._cursor %= max(1, len(self.ports))
+
     def snapshot(self):
         with self._lock:
             workers = []
@@ -71,12 +83,14 @@ class Router:
                 workers.append(state)
             return dict(routing=self.policy, workers=workers)
 
-    def _select(self, keys):
+    def _select(self, keys, exclude):
         size = len(self.ports)
-        index = self._cursor
+        order = [(self._cursor + i) % size for i in range(size)]
+        order = [i for i in order if self.ports[i] not in exclude]
+        if not order:
+            raise NoWorker
+        index = order[0]
         if self.policy != "round-robin":
-            # Rotate equal-load ties so serial warm-ups visit every worker.
-            order = ((self._cursor + i) % size for i in range(size))
 
             def score(i):
                 worker = self._workers[self.ports[i]]
@@ -97,14 +111,14 @@ class Router:
             return
         now = perf_counter_ns()
         try:
-            event = json.loads(line)
+            event = line if isinstance(line, dict) else json.loads(line)
         except (ValueError, RecursionError):
             return
         if not isinstance(event, dict):
             return
         with self._lock:
-            worker = self._workers[assignment.port]
-            if stream in worker.streams:
+            worker = self._workers.get(assignment.port)
+            if worker and stream in worker.streams:
                 if (assignment.keys and not stream.done and event.get("done") is True
                         and "error" not in event and type(event.get("eval_count")) is int
                         and event["eval_count"] > 0):
@@ -112,7 +126,7 @@ class Router:
                 stream.observe(event, now, worker.history)
 
     @contextmanager
-    def reserve(self, cost_ns, *, output_limit=None, prompt=""):
+    def reserve(self, cost_ns, *, output_limit=None, prompt="", exclude=()):
         if cost_ns < 0:
             raise ValueError("Estimated cost must be nonnegative")
         stream = None
@@ -122,12 +136,12 @@ class Router:
             stream = StreamProgress(cost_ns, output_limit)
         keys = blocks(prompt) if self.policy == "prefix" else ()
         with self._lock:
-            worker = self._select(keys)
+            worker = self._select(keys, exclude)
             reused = worker.prefixes.tokens(keys)
             if reused:
                 stream.cost_ns = max(0, cost_ns - reused * PREFILL_NS)
             assignment = Assignment(worker.port, worker.active, worker.load_ns(), worker.work_ns,
-                                    stream, reused, keys)
+                                    stream, reused, keys, self.ports)
             worker.active += 1
             worker.work_ns += cost_ns
             worker.assigned += 1

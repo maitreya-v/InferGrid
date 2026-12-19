@@ -57,4 +57,14 @@ curl -N -H 'Content-Type: application/json' \
 
 With the default FIFO policy, the [scheduler](../infergrid/gateway/scheduler.py) orders validated requests by arrival at the queue. A slot stays occupied during streaming. When the stream ends or fails, the oldest waiter gets that slot. A full queue returns HTTP 429. A request that waits 60 seconds without admission expires with HTTP 503. An upstream failure before streaming returns HTTP 502. A stream that ends without final metrics counts as a failure. The benchmark records failures and does not retry them.
 
-The [server](../infergrid/gateway/server.py) listens on loopback only and forwards to local Ollama on port 11434 by default. To use multiple ports, see [worker routing](routing.md). It is a local experiment with one thread per connection. The queue bounds admission to inference, while the HTTP server can accept additional connections. Stop it with Ctrl+C.
+The [server](../infergrid/gateway/server.py) listens on loopback by default and uses local Ollama on port 11434. To use multiple ports, see [worker routing](routing.md). It is a local experiment with one thread per connection. The queue bounds admission to inference, while the HTTP server can accept additional connections. Stop it with Ctrl+C.
+
+## Discovery and partial failure
+
+With `serve`, InferGrid polls the configured model list every five seconds. Override the interval with `--health-interval`. Zero disables polling for static endpoints. `--discover workers:11434` refreshes the set from IPv4 DNS records, including individual addresses from a Kubernetes headless Service. A temporary DNS error retains the last responding workers until a successful lookup. Changes take effect on the next poll. A worker that leaves the pool stops receiving new requests, while active requests retain their existing connections. A replacement starts with empty cache history.
+
+- `GET /health` reports gateway liveness, queue state and current workers.
+- `GET /ready` returns 503 when the eligible worker set is empty. Model presence is checked independently of whether the model is warm.
+- `GET /metrics` exposes Prometheus text metrics for successful-stream timing, queue demand, output, cache observations, admission and failure counters.
+
+A transient connection failure or upstream 502, 503 or 504 before response headers can trigger **one** attempt on a different worker. A client may see 502 if the retry fails. Once streaming begins the gateway closes incomplete streams without retrying. A failed worker can remain eligible until the next probe. The server offers no exactly-once guarantee. Temporary comparison gateways keep a fixed worker set. Standalone benchmarks also flag configuration changes during a sweep to avoid mixing worker populations.
