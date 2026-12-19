@@ -125,7 +125,9 @@ def render(config, records, summaries, distribution=()):
             policy += f" ({config['aging_ms']} ms)"
         source = (f"{policy} gateway · {config['gateway_concurrency']} active · "
                   f"{config['gateway_queue_size']} waiting capacity · {config.get('engine', 'ollama')} slots {slots} (label)")
-        if len(config.get("workers", ())) > 1:
+        if config.get("dynamic_workers"):
+            source += f" · {config['routing']} · dynamic workers"
+        elif len(config.get("workers", ())) > 1:
             source += f" · {config['routing']} · {len(config['workers'])} workers"
         wait, label = "gateway_queue_ms", "Queue p95"
         description = ("Queue p95 measures waiting inside InferGrid. Workers can also queue requests "
@@ -153,7 +155,7 @@ latency at the 95th percentile. Compare it with output tokens per second as clie
         sections.append(table(["Clients", "On time", "SLO %", "Goodput (req/s)", "Rejected"],
                               [[s["clients"], s["met_slo"], number(s["slo_pct"]), number(s["goodput"]),
                                 s["rejected"]] for s in totals]))
-    if distribution and len(config.get("workers", ())) > 1:
+    if distribution and (config.get("dynamic_workers") or len(config.get("workers", ())) > 1):
         sections.append(worker_table(distribution))
     sections.append('<h2>Request timelines</h2><p>Each row starts at dispatch. Read across to see when '
                     'text first arrived and when the request finished. Each group uses its own time scale.</p>')

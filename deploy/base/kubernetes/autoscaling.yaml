@@ -1,0 +1,25 @@
+# Optional. Requires KEDA and the monitoring stack in the infergrid namespace.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-demand
+  namespace: infergrid
+spec:
+  scaleTargetRef:
+    name: workers
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  pollingInterval: 15
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+  triggers:
+    - type: prometheus
+      metricType: AverageValue
+      metadata:
+        serverAddress: http://prometheus.infergrid.svc:9090
+        query: sum(max_over_time(infergrid_pending_work_seconds{job="infergrid"}[1m]))
+        threshold: "0.5"
+        ignoreNullValues: "false"

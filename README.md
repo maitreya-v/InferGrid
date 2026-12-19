@@ -4,6 +4,17 @@ InferGrid is a streaming inference gateway and benchmark suite for Ollama and vL
 
 See the [vLLM and streaming chat guide](docs/vllm.md) for OpenAI-compatible streaming, model selection and remote workers.
 
+## What can we test?
+
+| Question | Experiment |
+| --- | --- |
+| Can we route a prompt toward a worker that has already seen most of it? | [Prefix locality and adaptive routing](docs/routing.md#compare-prefix-locality-against-live-workload) |
+| Can we finish more requests within their latency budgets? | [Deadline scheduling, admission and goodput](docs/scheduling.md#completion-targets-and-predictive-admission) |
+| What happens when a worker disappears during streaming? | [Worker discovery and retries](docs/gateway.md#discovery-and-partial-failure) |
+| How do we observe changes in capacity under load? | [Docker Compose, Kubernetes, Grafana and KEDA](docs/deployment.md) |
+
+The gateway assigns each request to a model replica. Each engine controls its own token batching and KV cache. Prefix routing estimates likely overlap from recent prompts, while the benchmark records actual cache reuse separately when the engine reports it.
+
 ## Quick start
 
 Use Python 3.10 or newer and a running local Ollama server. The Python client uses only the standard library. From the repository root, check that `ollama list` includes `qwen2.5:0.5b`. If needed, run `ollama pull qwen2.5:0.5b`.
@@ -56,6 +67,10 @@ Compare **Short p95** and **tok/s** with the direct run. **Q p95** shows time wa
 
 ## Example results
 
+The [CPU serving experiments](examples/serving/README.md) include 400 shared-document requests in two policy orders. Prefix routing changed throughput by −12.9% and +0.6% relative to adaptive routing. Its p95 completion latency was higher in both orders. The example deployments use adaptive routing. The prefix strategy remains available for experiments.
+
+### Earlier native Ollama baseline
+
 On a MacBook Air M5 with Qwen 2.5 0.5B, the run labeled eight slots delivered 25% more output tokens per second at ten clients. Median time to first text dropped by 360 ms, while the slowest requests took longer to finish at the 95th percentile.
 
 | Ollama slots | Output tokens/s | Median time to first text | Median latency | p95 latency |
@@ -70,10 +85,11 @@ Each row covers 100 mixed requests at ten clients from one sweep. Results can va
 | Path | Purpose |
 | --- | --- |
 | [infergrid/cli.py](infergrid/cli.py) | Command-line options and dispatch |
-| [infergrid/backends/](infergrid/backends/) | Ollama streaming client and optional local llama.cpp CPU backend |
+| [infergrid/backends/](infergrid/backends/) | Ollama and vLLM streaming clients, plus an optional llama.cpp CPU reference |
 | [infergrid/benchmarks/](infergrid/benchmarks/) | Workloads, experiments, load tests and HTML reports |
 | [infergrid/gateway/](infergrid/gateway/) | Streaming HTTP server, queue scheduling and worker routing |
 | [infergrid/metrics.py](infergrid/metrics.py) | Latency percentiles, throughput and timing summaries |
+| [deploy/](deploy/) | Kubernetes manifests, NVIDIA overlay, monitoring and optional worker scaling |
 | [tests/](tests/) | Offline tests |
 | [examples/cpu/](examples/cpu/) | Recorded CPU measurements and token trace |
 | [docs/](docs/) | Experiment guides and interpretation |

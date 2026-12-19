@@ -36,6 +36,8 @@ class GatewayResponse:
 
 def generate_via_gateway(port, prompt, limit, on_text=None, *, budget_ms=None):
     payload = generation_payload(prompt, limit)
+    # Let the gateway select its configured model and report the identity in headers.
+    payload.pop("model")
     with local_request(payload, gateway_port=port, budget_ms=budget_ms) as (response, start):
         try:
             wait_ns = int(response.getheader("X-InferGrid-Queue-Ns", ""))

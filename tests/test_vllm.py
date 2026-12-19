@@ -10,6 +10,7 @@ from infergrid.backends import vllm
 from infergrid.backends.endpoints import address, endpoint
 from infergrid.cli import parse_args
 from infergrid.gateway.chat import ChatStream, parse_chat
+from infergrid.gateway.server import parse_payload
 from infergrid.gateway.progress import DecodeHistory, StreamProgress
 
 
@@ -58,6 +59,11 @@ class AdapterTests(unittest.TestCase):
                        TEXT + sse(dict(choices=[], usage=dict(completion_tokens=True))) + END):
             with self.assertRaises(RuntimeError):
                 list(vllm.events(BytesIO(stream)))
+
+    def test_generation_honors_configured_model(self):
+        self.assertEqual(parse_payload(b'{"prompt":"hi","model":"qwen"}', "qwen")["prompt"], "hi")
+        with self.assertRaises(ValueError):
+            parse_payload(b'{"prompt":"hi","model":"wrong-model"}', "qwen")
 
     def test_chat_roundtrip(self):
         payload = dict(model="Qwen", messages=[dict(role="user", content="Hi")], stream=True,

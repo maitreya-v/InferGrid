@@ -1,0 +1,5 @@
+**
+!infergrid/
+!infergrid/**
+**/__pycache__/
+**/*.pyc

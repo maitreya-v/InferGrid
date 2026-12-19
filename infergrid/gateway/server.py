@@ -20,12 +20,12 @@ from .scheduler import Infeasible, QueueFull, Scheduler, estimate_cost_ns
 MAX_BODY = 64 * 1024
 
 
-def parse_payload(body):
+def parse_payload(body, model=MODEL):
     data = json.loads(body)
     if not isinstance(data, dict) or data.keys() - {"model", "prompt", "stream", "options", "keep_alive"}:
         raise ValueError("Expected an InferGrid generation request")
-    if data.get("model", MODEL) != MODEL or data.get("stream", True) is not True:
-        raise ValueError(f"Only streaming {MODEL} is supported")
+    if data.get("model", model) != model or data.get("stream", True) is not True:
+        raise ValueError(f"Only streaming {model} is supported")
     options = data.get("options", {})
     if not isinstance(options, dict):
         raise ValueError("Expected an options object")
@@ -93,7 +93,8 @@ class Handler(BaseHTTPRequestHandler):
                 payload, usage = parse_chat(body, model)
                 self.chat = ChatStream(model, usage)
             else:
-                payload = parse_payload(body)
+                payload = parse_payload(body, getattr(self.server, "model", MODEL))
+            payload["prompt"].encode("utf-8")  # reject unpaired surrogates before prefix processing
         except (ValueError, RecursionError) as exc:
             return self.reply(400, {"error": str(exc)})
 

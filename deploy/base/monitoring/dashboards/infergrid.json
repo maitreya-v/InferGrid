@@ -1,0 +1,694 @@
+{
+  "uid": "infergrid",
+  "title": "InferGrid · Inference traffic",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Ready workers",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "infergrid_ready_workers{job=\"infergrid\"}",
+          "refId": "A",
+          "legendFormat": "Ready",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Output tokens/s",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(infergrid_output_tokens_total{job=\"infergrid\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "Output",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Within deadline / s",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(infergrid_met_slo_total{job=\"infergrid\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "Goodput",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Time to first text · p95",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(infergrid_ttft_seconds_bucket{job=\"infergrid\"}[1m])))",
+          "refId": "A",
+          "legendFormat": "TTFT",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Request latency · p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(infergrid_latency_seconds_bucket{job=\"infergrid\"}[1m])))",
+          "refId": "A",
+          "legendFormat": "Completion",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(infergrid_ttft_seconds_bucket{job=\"infergrid\"}[1m])))",
+          "refId": "B",
+          "legendFormat": "First text",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(infergrid_queue_seconds_bucket{job=\"infergrid\"}[1m])))",
+          "refId": "C",
+          "legendFormat": "Queue",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Gateway demand",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "infergrid_active{job=\"infergrid\"}",
+          "refId": "A",
+          "legendFormat": "Active",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "infergrid_waiting{job=\"infergrid\"}",
+          "refId": "B",
+          "legendFormat": "Waiting",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "infergrid_concurrency{job=\"infergrid\"}",
+          "refId": "C",
+          "legendFormat": "Concurrency",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Outstanding work by worker",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "infergrid_worker_outstanding_seconds{job=\"infergrid\"}",
+          "refId": "A",
+          "legendFormat": "{{worker}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Assignments per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 11,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rate(infergrid_worker_assigned_total{job=\"infergrid\"}[1m])",
+          "refId": "A",
+          "legendFormat": "{{worker}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Rejections, retries and errors / s",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(infergrid_rejected_total{job=\"infergrid\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "Full",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_infeasible_total{job=\"infergrid\"}[1m]))",
+          "refId": "B",
+          "legendFormat": "Deadline",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_expired_total{job=\"infergrid\"}[1m]))",
+          "refId": "C",
+          "legendFormat": "Expired",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_retries_total{job=\"infergrid\"}[1m]))",
+          "refId": "D",
+          "legendFormat": "Retry",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_errors_total{job=\"infergrid\"}[1m]))",
+          "refId": "E",
+          "legendFormat": "Error",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Prefix tokens per request",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(infergrid_cached_tokens_total{job=\"infergrid\"}[1m]))/sum(rate(infergrid_cache_observations_total{job=\"infergrid\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "Engine reported",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_predicted_prefix_tokens_total{job=\"infergrid\"}[1m]))/sum(rate(infergrid_completed_total{job=\"infergrid\"}[1m]))",
+          "refId": "B",
+          "legendFormat": "Predicted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Estimated queued work",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "infergrid_pending_work_seconds{job=\"infergrid\"}",
+          "refId": "A",
+          "legendFormat": "Pending",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Requests per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "infergrid-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(infergrid_completed_total{job=\"infergrid\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "Completed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_budgeted_total{job=\"infergrid\"}[1m]))",
+          "refId": "B",
+          "legendFormat": "With budget",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_met_slo_total{job=\"infergrid\"}[1m]))",
+          "refId": "C",
+          "legendFormat": "On time",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        }
+      ]
+    }
+  ]
+}

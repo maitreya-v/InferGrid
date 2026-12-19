@@ -276,6 +276,19 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual({r["worker_port"] for r in jobs}, {"11434", "11435"})
                 self.assertTrue(all(int(r["worker_active_before"]) < 2 for r in jobs))
 
+    def test_dynamic_benchmark_accepts_membership_changes_only(self):
+        from infergrid.benchmarks.load import gateway_source, run_level
+        from infergrid.benchmarks.workloads import workload
+        args = parse_args(["benchmark", "--backend", "gateway", "--dynamic-workers"])
+        with redirect_stdout(StringIO()):
+            request = gateway_source(args)
+        self.server.router.reconcile([11435])
+        rows = run_level(request, workload(2, "mixed", 9, 0), 1)
+        self.assertTrue(all(r["success"] and r["worker_pool"] == "11435" for r in rows))
+        self.server.router = Router([11435], "adaptive")
+        with self.assertRaisesRegex(RuntimeError, "settings changed"):
+            request(workload(1, "mixed", 9, 0)[0])
+
     def test_bad_requests_and_overload_do_not_reach_ollama(self):
         for body in ([], {}, {"prompt": "unused", "keep_alive": 0},
                      {"prompt": "unused", "options": {"num_predict": True}},

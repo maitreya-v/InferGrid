@@ -1,0 +1,43 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base]
+patches:
+  - target: {kind: Deployment, name: gateway}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value: [serve, --bind, 0.0.0.0, --engine, vllm, --model, Qwen/Qwen2.5-0.5B-Instruct, --discover, "workers:8000", --health-interval, "3", --policy, edf, --routing, adaptive, --concurrency, "16"]
+  - target: {kind: Service, name: workers}
+    patch: |-
+      - op: replace
+        path: /spec/ports/0/port
+        value: 8000
+  - target: {kind: Deployment, name: workers}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec
+        value:
+          automountServiceAccountToken: false
+          containers:
+            - name: worker
+              image: vllm/vllm-openai:v0.35.0
+              args: ["--model", "Qwen/Qwen2.5-0.5B-Instruct", "--host", "0.0.0.0", "--port", "8000", "--max-model-len", "2048", "--enable-prefix-caching"]
+              env:
+                - {name: VLLM_NO_USAGE_STATS, value: "1"}
+              ports:
+                - {name: http, containerPort: 8000}
+              startupProbe:
+                httpGet: {path: /health, port: http}
+                periodSeconds: 10
+                failureThreshold: 60
+              readinessProbe:
+                httpGet: {path: /health, port: http}
+                periodSeconds: 5
+              resources:
+                requests: {cpu: "1", memory: 4Gi}
+                limits: {nvidia.com/gpu: "1", memory: 8Gi}
+              volumeMounts:
+                - {name: shm, mountPath: /dev/shm}
+          volumes:
+            - name: shm
+              emptyDir: {medium: Memory, sizeLimit: 1Gi}

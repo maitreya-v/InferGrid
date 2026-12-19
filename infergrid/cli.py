@@ -51,6 +51,8 @@ def parse_args(argv=None):
 
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
     benchmark.add_argument("--backend", choices=["ollama", "vllm", "gateway", "cpu"], default="ollama")
+    benchmark.add_argument("--dynamic-workers", action="store_true",
+                           help="allow gateway membership changes while measuring autoscaling")
     benchmark.add_argument("--port", type=gateway_port, help="gateway port (default 8080)")
     compare = commands.add_parser("compare", help="compare queue policies or, with --workers, routing strategies")
     compare.add_argument("--reverse", action="store_true", help="reverse the policy order")
@@ -130,6 +132,8 @@ def parse_args(argv=None):
         return args
     cmd = compare if args.command == "compare" else benchmark
     if args.command == "benchmark":
+        if args.dynamic_workers and args.backend != "gateway":
+            benchmark.error("--dynamic-workers requires --backend gateway")
         if args.backend == "gateway":
             args.port = args.port or DEFAULT_PORT
         elif args.port is not None:

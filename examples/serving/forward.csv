@@ -1,0 +1,3 @@
+clients,policy,succeeded,requests,tokens_per_s,rejected,predicted_prefix_tokens,ttft_p95_ms,mean_cached_tokens,prefill_p95_ms,queue_p95_ms,queue_max_ms,throughput_change_pct,routing
+4,fifo,100,100,78.0752308525986,0,,1242.5551708499997,384.47,1607.098842,0.0,0.0,0.0,adaptive
+4,fifo,100,100,68.02023256665161,0,370.24,1362.3794396,372.63,2510.5993731999997,0.0,0.0,-12.878602056176069,prefix

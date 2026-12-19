@@ -12,6 +12,7 @@ from threading import Barrier
 from time import perf_counter_ns
 
 from ..backends import vllm
+from ..backends.endpoints import endpoint
 from ..backends.ollama import MODEL, generate
 from ..gateway.client import generate_via_gateway
 from ..metrics import Measurement, baseline, summarize, worker_stats
@@ -19,7 +20,7 @@ from .report import render
 from .workloads import fresh_prefixes, workload
 
 
-def ollama_request(job, *, gateway_port=None, settings=None, direct=None):
+def ollama_request(job, *, gateway_port=None, settings=None, direct=None, dynamic=False):
     """Timestamp the first nonempty chunk on the same clock as dispatch and finish."""
     first_ns = None
 
@@ -31,7 +32,8 @@ def ollama_request(job, *, gateway_port=None, settings=None, direct=None):
     reply = None
     if gateway_port:
         reply = generate_via_gateway(gateway_port, job.prompt, job.limit, on_text, budget_ms=job.budget_ms)
-        if settings is not None and reply.settings != settings:
+        actual = replace(reply.settings, workers=settings.workers) if dynamic and settings else reply.settings
+        if settings is not None and actual != settings:
             raise RuntimeError("Gateway settings changed during the benchmark")
         result = reply.observation
     else:
@@ -46,7 +48,8 @@ def ollama_request(job, *, gateway_port=None, settings=None, direct=None):
                        worker_active_before=reply.worker_active_before if reply else None,
                        worker_work_ms_before=reply.worker_work_ms_before if reply else None,
                        worker_static_ms_before=reply.worker_static_ms_before if reply else None,
-                       decode_ms=result.decode_ms, predicted_prefix_tokens=reply.prefix_tokens if reply else None)
+                       decode_ms=result.decode_ms, predicted_prefix_tokens=reply.prefix_tokens if reply else None,
+                       worker_pool=reply.settings.workers if reply else ())
 
 
 def run_level(request, jobs, clients):
@@ -92,6 +95,7 @@ def run_level(request, jobs, clients):
             gateway_queue_ms=result.gateway_queue_ms if result else None,
             estimated_cost_ms=result.estimated_cost_ms if result else None,
             worker_port=result.worker_port if result else None,
+            worker_pool=",".join(map(str, result.worker_pool)) if result and result.worker_pool else None,
             worker_active_before=result.worker_active_before if result else None,
             worker_work_ms_before=result.worker_work_ms_before if result else None,
             worker_static_ms_before=result.worker_static_ms_before if result else None,
@@ -167,7 +171,14 @@ def sweep(args, request, directory):
         write_csv(directory / "requests.csv", records)
         write_csv(directory / "summary.csv", summary)
         if config.get("workers"):
-            distribution.extend(worker_stats(rows, config["workers"]))
+            workers = list(config["workers"])
+            if config.get("dynamic_workers"):
+                for row in rows:
+                    if row["worker_pool"]:
+                        for worker in map(endpoint, row["worker_pool"].split(",")):
+                            if worker not in workers:
+                                workers.append(worker)
+            distribution.extend(worker_stats(rows, workers))
             write_csv(directory / "workers.csv", distribution)
 
     report = directory / "report.html"
@@ -188,12 +199,14 @@ def gateway_source(args):
     first = generate_via_gateway(args.port, "Say hello.", 4)
     settings = first.settings
     warmed = {first.worker_port}
-    for _ in settings.workers[1:]:
+    dynamic = getattr(args, "dynamic_workers", False)
+    remaining = () if dynamic else settings.workers[1:]
+    for _ in remaining:
         reply = generate_via_gateway(args.port, "Say hello.", 4)
         if reply.settings != settings:
             raise RuntimeError("Gateway settings changed during warm-up")
         warmed.add(reply.worker_port)
-    if warmed != set(settings.workers):
+    if not dynamic and warmed != set(settings.workers):
         raise RuntimeError("Warm-up missed a worker. Check for other traffic on this gateway.")
     args.engine, args.model = settings.engine, settings.model
     args.workers = settings.workers
@@ -208,7 +221,7 @@ def gateway_source(args):
           f"{settings.concurrency} active | {settings.queue_size} waiting | Q p95 in ms")
     if len(settings.workers) > 1:
         print(f"Routing {settings.routing} | workers {list(settings.workers)}")
-    return partial(ollama_request, gateway_port=args.port, settings=settings)
+    return partial(ollama_request, gateway_port=args.port, settings=settings, dynamic=dynamic)
 
 
 def run(args, output):

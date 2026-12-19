@@ -22,6 +22,7 @@ class Measurement:
     worker_static_ms_before: float | None = None
     decode_ms: float | None = None
     predicted_prefix_tokens: int | None = None
+    worker_pool: tuple[int | str, ...] = ()
 
 
 def percentile(values, p):
