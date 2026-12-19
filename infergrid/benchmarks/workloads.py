@@ -37,6 +37,7 @@ class Request:
     number: int
     kind: str
     label: int
+    document: str = ""
 
     @property
     def limit(self):
@@ -44,6 +45,8 @@ class Request:
 
     @property
     def prompt(self):
+        if self.document:
+            return f"Document {self.document}. " + ("A small red boat crossed the lake. " * 48) + prompt_for(self.label)
         return prompt_for(self.label, self.kind == "prefill")
 
 
@@ -58,5 +61,10 @@ def workload(count, profile, seed, level, *, prefixes=None):
     Random(seed).shuffle(kinds)
     width = len(str(count))
     prefix = prefixes[level] if prefixes is not None else 100 + level
+    if profile == "shared":
+        # The same four documents recur, but every question has its own label.
+        rng = Random(seed)
+        return [Request(i, "prefill", prefix * 10**width + i, f"{prefix}-{rng.randrange(4)}")
+                for i in range(1, count + 1)]
     return [Request(i, kind, prefix * 10**width + i)
             for i, kind in enumerate(kinds, 1)]

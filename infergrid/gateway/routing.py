@@ -8,6 +8,8 @@ from time import perf_counter_ns
 
 from ..backends.endpoints import endpoint
 from . import DEFAULT_WORKERS, ROUTING_POLICIES
+from .prefix import PrefixIndex, blocks
+from .scheduler import PREFILL_NS
 from .progress import DecodeHistory, StreamProgress
 
 
@@ -17,6 +19,7 @@ class _Worker:
     active: int = 0
     work_ns: int = 0
     assigned: int = 0
+    prefixes: PrefixIndex = field(default_factory=PrefixIndex)
     history: DecodeHistory = field(default_factory=DecodeHistory)
     streams: set[StreamProgress] = field(default_factory=set)
 
@@ -33,6 +36,8 @@ class Assignment:
     work_ns_before: int
     static_ns_before: int
     stream: StreamProgress | None = None
+    prefix_tokens: int = 0
+    keys: tuple[bytes, ...] = ()
 
 
 class Router:
@@ -57,7 +62,7 @@ class Router:
             for w in self._workers.values():
                 state = dict(port=w.port, active=w.active, outstanding_ms=w.load_ns() / 1e6,
                              assigned=w.assigned)
-                if self.policy == "adaptive":
+                if self.policy in ("adaptive", "prefix"):
                     state.update(static_ms=w.work_ns / 1e6,
                                  remaining_tokens=sum(s.remaining_tokens() for s in w.streams),
                                  decode_ms_per_token=w.history.ns_per_token / 1e6,
@@ -66,7 +71,7 @@ class Router:
                 workers.append(state)
             return dict(routing=self.policy, workers=workers)
 
-    def _select(self):
+    def _select(self, keys):
         size = len(self.ports)
         index = self._cursor
         if self.policy != "round-robin":
@@ -77,7 +82,9 @@ class Router:
                 worker = self._workers[self.ports[i]]
                 if self.policy == "least-connections":
                     return worker.active
-                return worker.load_ns()
+                # Incoming decode and full prefill estimates are common to all
+                # candidates. Subtract only the estimated redundant prefill.
+                return worker.load_ns() - worker.prefixes.tokens(keys) * PREFILL_NS
 
             index = min(order, key=score)
         self._cursor = (index + 1) % size
@@ -98,20 +105,29 @@ class Router:
         with self._lock:
             worker = self._workers[assignment.port]
             if stream in worker.streams:
+                if (assignment.keys and not stream.done and event.get("done") is True
+                        and "error" not in event and type(event.get("eval_count")) is int
+                        and event["eval_count"] > 0):
+                    worker.prefixes.remember(assignment.keys)
                 stream.observe(event, now, worker.history)
 
     @contextmanager
-    def reserve(self, cost_ns, *, output_limit=None):
+    def reserve(self, cost_ns, *, output_limit=None, prompt=""):
         if cost_ns < 0:
             raise ValueError("Estimated cost must be nonnegative")
         stream = None
-        if self.policy == "adaptive":
+        if self.policy in ("adaptive", "prefix"):
             if type(output_limit) is not int or not 1 <= output_limit <= 1024:
                 raise ValueError("Adaptive routing needs a valid output limit")
             stream = StreamProgress(cost_ns, output_limit)
+        keys = blocks(prompt) if self.policy == "prefix" else ()
         with self._lock:
-            worker = self._select()
-            assignment = Assignment(worker.port, worker.active, worker.load_ns(), worker.work_ns, stream)
+            worker = self._select(keys)
+            reused = worker.prefixes.tokens(keys)
+            if reused:
+                stream.cost_ns = max(0, cost_ns - reused * PREFILL_NS)
+            assignment = Assignment(worker.port, worker.active, worker.load_ns(), worker.work_ns,
+                                    stream, reused, keys)
             worker.active += 1
             worker.work_ns += cost_ns
             worker.assigned += 1

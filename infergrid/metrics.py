@@ -21,6 +21,7 @@ class Measurement:
     worker_work_ms_before: float | None = None
     worker_static_ms_before: float | None = None
     decode_ms: float | None = None
+    predicted_prefix_tokens: int | None = None
 
 
 def percentile(values, p):
@@ -60,6 +61,8 @@ def summarize(rows, reference):
                      tokens_per_s=outputs * 1000 / wall_ms if wall_ms else None)
         cached = [r["cached_tokens"] for r in ok if r.get("cached_tokens") is not None]
         stats["mean_cached_tokens"] = sum(cached) / len(ok) if ok and len(cached) == len(ok) else None
+        predicted = [r["predicted_prefix_tokens"] for r in ok if r.get("predicted_prefix_tokens") is not None]
+        stats["mean_predicted_prefix_tokens"] = sum(predicted) / len(ok) if ok and len(predicted) == len(ok) else None
         for field in ("latency_ms", "ttft_ms", "excess_ttft_ms", "slot_wait_ms", "gateway_queue_ms"):
             samples = [r[field] for r in ok if r.get(field) is not None]
             for p in (50, 95, 99):

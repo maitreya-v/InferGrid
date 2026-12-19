@@ -9,6 +9,7 @@ from time import perf_counter_ns
 from . import DEFAULT_AGING_MS, POLICIES
 
 
+PREFILL_NS = 110_000
 DEFAULT_DECODE_NS = 4_400_000
 
 
@@ -17,7 +18,7 @@ def estimate_cost_ns(prompt, output_limit):
     # Four characters per input token is a rough English-text heuristic.
     # Treat the output cap as an upper bound. Never inspect benchmark labels.
     input_tokens = (len(prompt) + 3) // 4
-    return input_tokens * 110_000 + output_limit * DEFAULT_DECODE_NS
+    return input_tokens * PREFILL_NS + output_limit * DEFAULT_DECODE_NS
 
 
 class QueueFull(Exception):

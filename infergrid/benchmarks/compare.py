@@ -3,7 +3,7 @@
 from argparse import Namespace
 from datetime import datetime, timezone
 
-from ..gateway import POLICIES, ROUTING_POLICIES
+from ..gateway import POLICIES, DEFAULT_ROUTES
 from ..gateway.server import temporary_gateway
 from . import load
 from .report import STYLE, number, table, worker_table
@@ -34,6 +34,8 @@ def comparison_rows(results, *, baseline="fifo", scheduler=None):
             rows.append(dict(
                 clients=clients, policy=scheduler or policy, succeeded=total["succeeded"], requests=total["requests"],
                 tokens_per_s=rate, short_p95_ms=short,
+                predicted_prefix_tokens=total.get("mean_predicted_prefix_tokens"),
+                ttft_p95_ms=total.get("p95_ttft_ms"),
                 mean_cached_tokens=total.get("mean_cached_tokens"),
                 prefill_p95_ms=groups.get("prefill", {}).get("p95_latency_ms"),
                 decode_p95_ms=groups.get("decode", {}).get("p95_latency_ms"),
@@ -58,7 +60,8 @@ def display(row, baseline):
             number(row["tokens_per_s"]), delta("throughput_change_pct"),
             number(row["short_p95_ms"]), delta("short_change_pct"),
             number(row["prefill_p95_ms"]), number(row["decode_p95_ms"]), number(row["queue_p95_ms"]),
-            number(row["queue_max_ms"]), number(row["mean_cached_tokens"])]
+            number(row["queue_max_ms"]), number(row["mean_cached_tokens"]),
+            number(row["predicted_prefix_tokens"]), number(row["ttft_p95_ms"])]
 
 
 def report(args, rows, folder, order, distribution, baseline):
@@ -69,7 +72,7 @@ def report(args, rows, folder, order, distribution, baseline):
     if not routing or args.policy == "sjf-aging":
         context += f"{args.aging_ms} ms aging · "
     headers = ["Clients", "Routing" if routing else "Policy", "OK", "Tok/s", "Δ rate", "Short p95", "Δ short",
-               "Prefill p95", "Decode p95", "Queue p95", "Queue max", "Cached"]
+               "Prefill p95", "Decode p95", "Queue p95", "Queue max", "Cached", "Predicted", "TTFT p95"]
     data = [display(r, baseline) for r in rows]
     widths = [max(8, len(h)) for h in headers]
     widths[1] = max(map(len, order))
@@ -82,13 +85,13 @@ def report(args, rows, folder, order, distribution, baseline):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>InferGrid · {title}</title><style>{STYLE}</style></head><body><main>
 <header><small>INFERGRID &nbsp; / &nbsp; COMPARISON</small><h1>{title}</h1>
-<p>{args.requests} mixed requests per level · {args.concurrency} active · {args.queue_size} waiting capacity
+<p>{args.requests} {args.workload} requests per level · {args.concurrency} active · {args.queue_size} waiting capacity
 · {context}seed {args.seed} · {args.engine} slots {args.slots or 'unspecified'} (label)</p></header>
 <h2>Latency and throughput relative to {baseline.upper()}</h2>
 <p>Compare successful counts first. A negative change in short-request p95 means faster short replies.
 Check throughput and latency for long prompts (prefill) and long outputs (decode) alongside it.</p>
 {table(headers, data)}
-<p>Cached is the mean number of reused input tokens per successful request. Check for differences
+<p>Cached is the mean number of reused input tokens per successful request. Predicted estimates prefix reuse from prompt history. Check for differences
 between runs before attributing speedups to a policy.</p>
 <p>Times are in milliseconds. Queue max is the longest wait across successful requests. A dash marks missing samples or
 a comparison with failed requests. Each policy ran once. Repeat in reverse order to check for drift.</p>
@@ -103,13 +106,13 @@ a comparison with failed requests. Each policy ran once. Repeat in reverse order
 
 
 def run(args, output):
-    variants = (args.routes or ROUTING_POLICIES) if args.workers else POLICIES
+    variants = (args.routes or DEFAULT_ROUTES) if args.workers else POLICIES
     experiment = "routing" if args.workers else "policies"
     folder = output / datetime.now(timezone.utc).strftime(f"{experiment}_%Y%m%d-%H%M%S-%f")
     results = {}
     distribution = []
     order = variants[::-1] if args.reverse else variants
-    print(f"Mixed workload | {args.requests} requests per level | {args.concurrency} gateway slots | "
+    print(f"{args.workload.title()} workload | {args.requests} requests per level | {args.concurrency} gateway slots | "
           f"{args.engine} slots (label) {args.slots or 'unknown'}", flush=True)
     # Sample jointly so each policy and client level has its own prompt namespace.
     levels = len(args.clients)

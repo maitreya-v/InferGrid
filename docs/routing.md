@@ -78,3 +78,15 @@ python3 -m infergrid serve --port 8081 --workers 11434 11435 --routing adaptive 
 ```
 
 From another terminal, run `curl -s http://127.0.0.1:8081/health` to inspect active requests, outstanding work and cumulative assignments. For adaptive routing, the same endpoint shows estimated remaining tokens, historical decode time per token, tokens per chunk and the number of calibration samples. Assignment counts include warm-ups and failed assignments. This endpoint reports local tracking state. It does not probe the workers. If a worker fails, the gateway releases its reservation and reports the failure without retrying the request or removing the worker.
+
+## Compare prefix locality against live workload
+
+```sh
+python3 -m infergrid compare --workers 11434 11435 --routes adaptive prefix --workload shared --clients 1 4 --requests 100
+```
+
+Repeat with `--reverse`. The shared profile repeats four long documents with different request labels at the end. Each level and policy gets a fresh set of document IDs. The mixed profile continues to put a unique label first.
+
+The prefix router uses adaptive remaining work minus a credit of 0.11 ms per estimated reusable token. A busy worker can lose to an idle one even when it has a matching prefix. The cost model uses the original Mac calibration. Incoming decode cost is assumed equal across workers. Prefix history is worker-local and updated only on successful completion. Each entry identifies the full prefix through a 64-character boundary using a process-keyed fingerprint. Each worker keeps up to 4,096 entries, expiring after 120 seconds.
+
+**Predicted** reports the mean estimated overlap, using four characters per token. **Cached** uses the engine's reported input reuse when available. The router cannot see actual KV cache residency, eviction, chat templates or individual engine slots. Check both columns against TTFT, including repeated trials in reverse order.

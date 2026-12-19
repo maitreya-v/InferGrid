@@ -45,7 +45,7 @@ def ollama_request(job, *, gateway_port=None, settings=None, direct=None):
                        worker_active_before=reply.worker_active_before if reply else None,
                        worker_work_ms_before=reply.worker_work_ms_before if reply else None,
                        worker_static_ms_before=reply.worker_static_ms_before if reply else None,
-                       decode_ms=result.decode_ms)
+                       decode_ms=result.decode_ms, predicted_prefix_tokens=reply.prefix_tokens if reply else None)
 
 
 def run_level(request, jobs, clients):
@@ -92,6 +92,7 @@ def run_level(request, jobs, clients):
             worker_work_ms_before=result.worker_work_ms_before if result else None,
             worker_static_ms_before=result.worker_static_ms_before if result else None,
             decode_ms=result.decode_ms if result else None,
+            predicted_prefix_tokens=result.predicted_prefix_tokens if result else None,
         ))
     return rows
 

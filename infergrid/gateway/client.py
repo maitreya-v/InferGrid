@@ -30,6 +30,7 @@ class GatewayResponse:
     worker_active_before: int | None
     worker_work_ms_before: float | None
     worker_static_ms_before: float | None
+    prefix_tokens: int | None = None
 
 
 def generate_via_gateway(port, prompt, limit, on_text=None):
@@ -49,6 +50,9 @@ def generate_via_gateway(port, prompt, limit, on_text=None):
             worker = endpoint(response.getheader("X-InferGrid-Worker", "11434"))
             if (routing not in ROUTING_POLICIES or worker not in workers
                     or len(workers) != len(set(workers)) or engine not in ("ollama", "vllm")):
+                raise ValueError
+            prefix = int(response.getheader("X-InferGrid-Prefix-Tokens", "0")) if routing == "prefix" else None
+            if prefix is not None and prefix < 0:
                 raise ValueError
             active = response.getheader("X-InferGrid-Active-Before")
             work = response.getheader("X-InferGrid-Work-Before-Ns")
@@ -78,4 +82,4 @@ def generate_via_gateway(port, prompt, limit, on_text=None):
         return GatewayResponse(read_stream(response, start, on_text, timings=engine == "ollama"), wait_ns / 1e6, settings,
                                cost_ns / 1e6 if cost_ns is not None else None, worker, active,
                                work / 1e6 if work is not None else None,
-                               static / 1e6 if static is not None else None)
+                               static / 1e6 if static is not None else None, prefix)

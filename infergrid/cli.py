@@ -47,14 +47,13 @@ def parse_args(argv=None):
     server.add_argument("--routing", choices=ROUTING_POLICIES, default="round-robin")
 
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
-    benchmark.add_argument("--workload", choices=["mixed", "uniform"], default="mixed")
     benchmark.add_argument("--backend", choices=["ollama", "vllm", "gateway", "cpu"], default="ollama")
     benchmark.add_argument("--port", type=gateway_port, help="gateway port (default 8080)")
     compare = commands.add_parser("compare", help="compare queue policies or, with --workers, routing strategies")
     compare.add_argument("--reverse", action="store_true", help="reverse the policy order")
     compare.add_argument("--routes", nargs="+", choices=ROUTING_POLICIES,
                          help="compare selected routers with --workers, using the first as baseline")
-    compare.set_defaults(backend="gateway", workload="mixed")
+    compare.set_defaults(backend="gateway")
 
     for cmd in (observe, benchmark):
         cmd.add_argument("--endpoint", type=endpoint, help="direct vLLM host:port or port (default 8000)")
@@ -70,6 +69,7 @@ def parse_args(argv=None):
         cmd.add_argument("--queue-size", type=int, default=64, help="waiting capacity (default 64)")
         cmd.add_argument("--aging-ms", type=int, help="time to maximum priority for sjf-aging (default 750)")
     for cmd in (benchmark, compare):
+        cmd.add_argument("--workload", choices=["mixed", "uniform", "shared"], default="mixed")
         cmd.add_argument("--clients", nargs="+", type=int, default=[1, 2, 4, 8, 10],
                          help="max outstanding requests at each level (default 1 2 4 8 10)")
         cmd.add_argument("--requests", type=int, default=20 if cmd is benchmark else 100,

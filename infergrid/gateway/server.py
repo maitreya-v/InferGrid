@@ -81,7 +81,8 @@ class Handler(BaseHTTPRequestHandler):
         cost_ns = estimate_cost_ns(payload["prompt"], payload["options"]["num_predict"])
         try:
             with scheduler.slot(cost_ns=cost_ns) as wait_ns:
-                with self.server.router.reserve(cost_ns, output_limit=payload["options"]["num_predict"]) as assignment:
+                with self.server.router.reserve(cost_ns, prompt=payload["prompt"],
+                                                output_limit=payload["options"]["num_predict"]) as assignment:
                     self.forward(payload, wait_ns, cost_ns, assignment)
         except QueueFull:
             self.reply(429, {"error": "Gateway queue full"})
@@ -108,6 +109,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("X-InferGrid-Routing", router.policy)
                 self.send_header("X-InferGrid-Workers", ",".join(map(str, router.ports)))
                 self.send_header("X-InferGrid-Worker", str(assignment.port))
+                self.send_header("X-InferGrid-Prefix-Tokens", str(assignment.prefix_tokens))
                 self.send_header("X-InferGrid-Active-Before", str(assignment.active_before))
                 self.send_header("X-InferGrid-Work-Before-Ns", str(assignment.work_ns_before))
                 self.send_header("X-InferGrid-Static-Before-Ns", str(assignment.static_ns_before))
