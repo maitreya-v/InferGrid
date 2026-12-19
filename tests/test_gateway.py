@@ -20,6 +20,7 @@ from infergrid.cli import main, parse_args
 from infergrid.gateway.client import generate_via_gateway
 from infergrid.gateway.scheduler import QueueFull, Scheduler
 from infergrid.gateway.server import Handler
+from infergrid.gateway.routing import Router
 from infergrid.metrics import percentile
 
 
@@ -83,6 +84,7 @@ class FakeOllama(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.prompts.append(data)
+        self.server.destinations.append(self.server.port)
         if data["prompt"] == "fail":
             self.send_response(503)
             self.end_headers()
@@ -103,19 +105,21 @@ class GatewayTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
-        self.server = SimpleNamespace(scheduler=Scheduler(1, 4), prompts=[], resume=Event())
+        self.server = SimpleNamespace(scheduler=Scheduler(1, 4), router=Router(), prompts=[],
+                                      destinations=[], resume=Event())
         self.pool = stack.enter_context(ThreadPoolExecutor(16))
         stack.callback(self.server.resume.set)
 
-        def serve(sock, handler):
+        def serve(sock, handler, port):
             with sock:
-                handler(sock, ("127.0.0.1", 0), self.server)
+                server = SimpleNamespace(**vars(self.server), port=port)
+                handler(sock, ("127.0.0.1", 0), server)
 
         def connect(connection):
-            handler = {8080: Handler, 11434: FakeOllama}[connection.port]
+            handler = {8080: Handler, 11434: FakeOllama, 11435: FakeOllama}[connection.port]
             connection.sock, peer = socket.socketpair()
             connection.sock.settimeout(5)
-            self.pool.submit(serve, peer, handler)
+            self.pool.submit(serve, peer, handler, connection.port)
 
         stack.enter_context(patch.object(HTTPConnection, "connect", connect))
 
@@ -123,7 +127,10 @@ class GatewayTests(unittest.TestCase):
         with ExitStack() as stack:
             client = HTTPConnection("127.0.0.1", 8080)
             stack.callback(client.close)
-            client.request(method, path, json.dumps(body), {"Content-Type": "application/json"})
+            if body is None:
+                client.request(method, path)
+            else:
+                client.request(method, path, json.dumps(body), {"Content-Type": "application/json"})
             response = stack.enter_context(client.getresponse())
             return response.status, json.load(response)
 
@@ -194,6 +201,80 @@ class GatewayTests(unittest.TestCase):
                 if original is None:
                     original = jobs
                 self.assertEqual(jobs, original)
+
+    def test_adaptive_gateway_exposes_live_progress_and_preserves_text(self):
+        self.server.scheduler = Scheduler(2, 3)
+        self.server.router = Router([11434], "adaptive")
+        arrived = Event()
+        chunks = []
+
+        def on_text(chunk):
+            chunks.append(chunk)
+            arrived.set()
+
+        first = self.pool.submit(generate_via_gateway, 8080, "pause", 16, on_text)
+        self.assertTrue(arrived.wait(2))
+        _, status = self.request("GET", "/health")
+        self.assertEqual(status["workers"][0]["remaining_tokens"], 15)
+        second = generate_via_gateway(8080, "next", 8)
+        self.assertEqual(second.worker_work_ms_before, 66)
+        self.assertLess(second.worker_work_ms_before, second.worker_static_ms_before)
+        self.server.resume.set()
+        self.assertEqual(first.result().observation.output_tokens, 2)
+        self.assertEqual(chunks, ["Hello", "!"])
+        _, status = self.request("GET", "/health")
+        self.assertEqual(status["workers"][0]["samples"], 2)
+
+    def test_routing_keeps_stream_reserved_until_completion(self):
+        self.server.scheduler = Scheduler(2, 3)
+        self.server.router = Router([11434, 11435], "least-connections")
+        arrived = Event()
+        first = self.pool.submit(generate_via_gateway, 8080, "pause", 32, lambda _: arrived.set())
+        self.assertTrue(arrived.wait(2))
+        for _ in range(2):
+            next_reply = generate_via_gateway(8080, "next", 16)
+            self.assertEqual(next_reply.worker_port, 11435)
+        _, state = self.request("GET", "/health")
+        self.assertEqual(state["workers"][0]["active"], 1)
+        self.assertEqual(state["routing"], "least-connections")
+        self.server.resume.set()
+        self.assertEqual(first.result().worker_port, 11434)
+        self.assertEqual(self.server.destinations, [11434, 11435, 11435])
+
+    def test_routing_comparison_warms_both_workers_and_records_destinations(self):
+        @contextmanager
+        def paired(concurrency, capacity, policy, aging_ms, workers, routing):
+            self.server.scheduler = Scheduler(concurrency, capacity, policy, aging_ms)
+            self.server.router = Router(workers, routing)
+            yield 8080
+
+        with TemporaryDirectory() as tmp, patch("infergrid.cli.Path.cwd", return_value=Path(tmp)), \
+                patch("infergrid.benchmarks.compare.temporary_gateway", paired), redirect_stdout(StringIO()):
+            main(["compare", "--workers", "11434", "11435", "--clients", "1", "4", "--requests", "10",
+                  "--concurrency", "2", "--policy", "sjf-aging", "--reverse"])
+            root, = (Path(tmp) / "results/comparisons").glob("routing_*")
+            with (root / "comparison.csv").open() as file:
+                rows = list(csv.DictReader(file))
+            self.assertEqual(len(rows), 8)
+            self.assertTrue(all(r["policy"] == "sjf-aging" for r in rows))
+            self.assertEqual(rows[3]["routing"], "round-robin")
+            self.assertEqual(float(rows[3]["throughput_change_pct"]), 0)
+            self.assertEqual(len(self.server.prompts), 88)
+            self.assertIn("Worker distribution", (root / "index.html").read_text())
+            with (root / "workers.csv").open() as file:
+                self.assertEqual(sum(int(r["completed"]) for r in csv.DictReader(file)), 80)
+            for index, name in enumerate(["adaptive", "workload", "least-connections", "round-robin"]):
+                self.assertEqual(self.server.destinations[index*22:index*22+2], [11434, 11435])
+                folder = root / name
+                self.assertIn("Worker distribution", (folder / "report.html").read_text())
+                with (folder / "workers.csv").open() as file:
+                    workers = list(csv.DictReader(file))
+                self.assertEqual(len(workers), 4)
+                self.assertEqual(sum(int(w["completed"]) for w in workers), 20)
+                with (folder / "requests.csv").open() as file:
+                    jobs = list(csv.DictReader(file))
+                self.assertEqual({r["worker_port"] for r in jobs}, {"11434", "11435"})
+                self.assertTrue(all(int(r["worker_active_before"]) < 2 for r in jobs))
 
     def test_bad_requests_and_overload_do_not_reach_ollama(self):
         for body in ([], {}, {"prompt": "unused", "keep_alive": 0},

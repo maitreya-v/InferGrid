@@ -26,6 +26,16 @@ python3 -m infergrid compare --concurrency 4 --clients 4 8 10 --requests 100
 
 InferGrid runs the same mixed workload through three temporary gateways in sequence. Open the printed `index.html` to compare short-request p95, long-request latency, throughput and maximum queue wait. The [scheduling guide](docs/scheduling.md) explains the cost estimate and how to tune aging.
 
+## Compare worker routing
+
+With Ollama running on two local ports, compare round-robin, least-connections, static workload and adaptive routing while keeping one FIFO queue.
+
+```sh
+python3 -m infergrid compare --workers 11434 11435 --concurrency 4 --clients 4 8 10 --requests 100
+```
+
+Add `--routes workload adaptive` to compare the original cost estimate with one that updates as tokens arrive. The [routing guide](docs/routing.md) explains worker setup, progress estimation and the per-worker results.
+
 ## Measure gateway queue time
 
 Start the local FIFO gateway in a separate terminal with Ollama already running.
@@ -60,7 +70,7 @@ Each row covers 100 mixed requests at ten clients from one sweep. Results can va
 | [infergrid/cli.py](infergrid/cli.py) | Command-line options and dispatch |
 | [infergrid/backends/](infergrid/backends/) | Ollama streaming client and optional local llama.cpp CPU backend |
 | [infergrid/benchmarks/](infergrid/benchmarks/) | Workloads, experiments, load tests and HTML reports |
-| [infergrid/gateway/](infergrid/gateway/) | Streaming HTTP server, scheduling policies and queue timing |
+| [infergrid/gateway/](infergrid/gateway/) | Streaming HTTP server, queue scheduling and worker routing |
 | [infergrid/metrics.py](infergrid/metrics.py) | Latency percentiles, throughput and timing summaries |
 | [tests/](tests/) | Offline tests |
 | [examples/cpu/](examples/cpu/) | Recorded CPU measurements and token trace |

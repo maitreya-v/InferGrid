@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..backends.ollama import Observation, generation_payload, local_request, read_stream
-from . import POLICIES
+from . import DEFAULT_WORKERS, POLICIES, ROUTING_POLICIES
 
 
 @dataclass(frozen=True)
@@ -12,6 +12,8 @@ class Settings:
     concurrency: int
     queue_size: int
     aging_ms: int | None
+    workers: tuple[int, ...] = DEFAULT_WORKERS
+    routing: str = "round-robin"
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,10 @@ class GatewayResponse:
     wait_ms: float
     settings: Settings
     estimated_cost_ms: float | None
+    worker_port: int
+    worker_active_before: int | None
+    worker_work_ms_before: float | None
+    worker_static_ms_before: float | None
 
 
 def generate_via_gateway(port, prompt, limit, on_text=None):
@@ -31,6 +37,24 @@ def generate_via_gateway(port, prompt, limit, on_text=None):
             queue_size = int(response.getheader("X-InferGrid-Queue-Size", ""))
             # The original gateway supported FIFO only and omitted policy headers.
             policy = response.getheader("X-InferGrid-Policy", "fifo")
+            # Gateways from before worker selection always forwarded to port 11434.
+            routing = response.getheader("X-InferGrid-Routing", "round-robin")
+            workers = tuple(map(int, response.getheader("X-InferGrid-Workers", "11434").split(",")))
+            worker = int(response.getheader("X-InferGrid-Worker", "11434"))
+            if (routing not in ROUTING_POLICIES or worker not in workers
+                    or len(workers) != len(set(workers)) or any(not 1 <= p <= 65535 for p in workers)):
+                raise ValueError
+            active = response.getheader("X-InferGrid-Active-Before")
+            work = response.getheader("X-InferGrid-Work-Before-Ns")
+            if active is not None or work is not None:
+                active, work = int(active or ""), int(work or "")
+                if not 0 <= active < concurrency or work < 0:
+                    raise ValueError
+            static = response.getheader("X-InferGrid-Static-Before-Ns")
+            if static is not None:
+                static = int(static)
+                if static < 0:
+                    raise ValueError
             cost = response.getheader("X-InferGrid-Cost-Ns")
             cost_ns = int(cost) if cost is not None else None
             aging_ms = None
@@ -44,6 +68,8 @@ def generate_via_gateway(port, prompt, limit, on_text=None):
                 raise ValueError
         except ValueError as exc:
             raise RuntimeError("Invalid gateway headers. Check the InferGrid port.") from exc
-        settings = Settings(policy, concurrency, queue_size, aging_ms)
+        settings = Settings(policy, concurrency, queue_size, aging_ms, workers, routing)
         return GatewayResponse(read_stream(response, start, on_text), wait_ns / 1e6, settings,
-                               cost_ns / 1e6 if cost_ns is not None else None)
+                               cost_ns / 1e6 if cost_ns is not None else None, worker, active,
+                               work / 1e6 if work is not None else None,
+                               static / 1e6 if static is not None else None)

@@ -1,0 +1,126 @@
+"""Select and reserve local Ollama workers for admitted requests."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import json
+from threading import Lock
+from time import perf_counter_ns
+
+from . import DEFAULT_WORKERS, ROUTING_POLICIES
+from .progress import DecodeHistory, StreamProgress
+
+
+@dataclass
+class _Worker:
+    port: int
+    active: int = 0
+    work_ns: int = 0
+    assigned: int = 0
+    history: DecodeHistory = field(default_factory=DecodeHistory)
+    streams: set[StreamProgress] = field(default_factory=set)
+
+    def load_ns(self):
+        if self.streams:
+            return sum(stream.remaining_ns(self.history) for stream in self.streams)
+        return self.work_ns
+
+
+@dataclass(frozen=True)
+class Assignment:
+    port: int
+    active_before: int
+    work_ns_before: int
+    static_ns_before: int
+    stream: StreamProgress | None = None
+
+
+class Router:
+    """Keep the selection and accounting atomic without locking during inference."""
+
+    def __init__(self, ports=DEFAULT_WORKERS, policy="round-robin"):
+        self.ports = tuple(ports)
+        if not self.ports or any(not 1 <= port <= 65535 for port in self.ports):
+            raise ValueError("Provide local worker ports from 1 through 65535")
+        if len(self.ports) != len(set(self.ports)):
+            raise ValueError("Each worker needs a distinct port")
+        if policy not in ROUTING_POLICIES:
+            raise ValueError("Unknown routing policy")
+        self.policy = policy
+        self._workers = {port: _Worker(port) for port in self.ports}
+        self._cursor = 0
+        self._lock = Lock()
+
+    def snapshot(self):
+        with self._lock:
+            workers = []
+            for w in self._workers.values():
+                state = dict(port=w.port, active=w.active, outstanding_ms=w.load_ns() / 1e6,
+                             assigned=w.assigned)
+                if self.policy == "adaptive":
+                    state.update(static_ms=w.work_ns / 1e6,
+                                 remaining_tokens=sum(s.remaining_tokens() for s in w.streams),
+                                 decode_ms_per_token=w.history.ns_per_token / 1e6,
+                                 tokens_per_chunk=w.history.tokens_per_chunk,
+                                 samples=w.history.samples)
+                workers.append(state)
+            return dict(routing=self.policy, workers=workers)
+
+    def _select(self):
+        size = len(self.ports)
+        index = self._cursor
+        if self.policy != "round-robin":
+            # Rotate equal-load ties so serial warm-ups visit every worker.
+            order = ((self._cursor + i) % size for i in range(size))
+
+            def score(i):
+                worker = self._workers[self.ports[i]]
+                if self.policy == "least-connections":
+                    return worker.active
+                return worker.load_ns()
+
+            index = min(order, key=score)
+        self._cursor = (index + 1) % size
+        return self._workers[self.ports[index]]
+
+    def observe(self, assignment, line):
+        """Monitor a copy of the NDJSON event without changing the forwarded bytes."""
+        stream = assignment.stream
+        if stream is None:
+            return
+        now = perf_counter_ns()
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(event, dict):
+            return
+        with self._lock:
+            worker = self._workers[assignment.port]
+            if stream in worker.streams:
+                stream.observe(event, now, worker.history)
+
+    @contextmanager
+    def reserve(self, cost_ns, *, output_limit=None):
+        if cost_ns < 0:
+            raise ValueError("Estimated cost must be nonnegative")
+        stream = None
+        if self.policy == "adaptive":
+            if type(output_limit) is not int or not 1 <= output_limit <= 1024:
+                raise ValueError("Adaptive routing needs a valid output limit")
+            stream = StreamProgress(cost_ns, output_limit)
+        with self._lock:
+            worker = self._select()
+            assignment = Assignment(worker.port, worker.active, worker.load_ns(), worker.work_ns, stream)
+            worker.active += 1
+            worker.work_ns += cost_ns
+            worker.assigned += 1
+            if stream is not None:
+                worker.streams.add(stream)
+        try:
+            yield assignment
+        finally:
+            with self._lock:
+                if stream is not None:
+                    worker.streams.remove(stream)
+                worker.active -= 1
+                worker.work_ns -= cost_ns

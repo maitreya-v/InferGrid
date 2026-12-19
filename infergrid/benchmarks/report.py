@@ -48,6 +48,23 @@ def table(headers, rows):
             f'<tbody>{body}</tbody></table></div>')
 
 
+def worker_table(distribution):
+    headers = ["Clients", "Port", "Completed", "Long outputs", "Tokens", "Tok/s", "Decode ms/token", "p95 ms"]
+    if "routing" in distribution[0]:
+        headers.insert(1, "Routing")
+    rows = []
+    for entry in sorted(distribution, key=lambda r: r["clients"]):
+        cells = [entry["clients"], entry["worker_port"], entry["completed"], entry["long_outputs"],
+                 entry["output_tokens"], number(entry["tokens_per_s"]), number(entry["decode_ms_per_token"]),
+                 number(entry["p95_latency_ms"])]
+        if "routing" in entry:
+            cells.insert(1, entry["routing"])
+        rows.append(cells)
+    return ("<h2>Worker distribution</h2><p>Completed requests by local port. "
+            "Tok/s uses elapsed time for the client level. Decode ms/token divides total worker decode time by output tokens. "
+            "The long-output column counts requests with a 96-token cap.</p>" + table(headers, rows))
+
+
 def timeline(rows):
     wall = max(r["end_ms"] for r in rows) or 1
 
@@ -69,6 +86,11 @@ def timeline(rows):
                    f'{r["prompt_tokens"]} input, {r["output_tokens"]} output tokens.')
             if wait is not None:
                 tip += f' Gateway queue {wait:.1f} ms.'
+            if r.get("worker_port") is not None:
+                tip += f' Worker port {r["worker_port"]}.'
+            if r.get("worker_static_ms_before") is not None and r.get("worker_work_ms_before") is not None:
+                tip += (f' Work at dispatch {r["worker_work_ms_before"]:.1f} ms'
+                        f' (original estimates {r["worker_static_ms_before"]:.1f} ms).')
             if r.get("estimated_cost_ms") is not None:
                 tip += f' Estimated work {r["estimated_cost_ms"]:.1f} ms.'
             if r["slot_wait_ms"] is not None:
@@ -84,7 +106,7 @@ def timeline(rows):
     return "".join(chart)
 
 
-def render(config, records, summaries):
+def render(config, records, summaries, distribution=()):
     cpu = config["backend"] == "cpu"
     slots = config["slots"] or "unspecified"
     source = f"CPU · {slots} configured slots" if cpu else f"Ollama · reported slots {slots}"
@@ -101,6 +123,8 @@ def render(config, records, summaries):
             policy += f" ({config['aging_ms']} ms)"
         source = (f"{policy} gateway · {config['gateway_concurrency']} active · "
                   f"{config['gateway_queue_size']} waiting capacity · Ollama slots {slots} (label)")
+        if len(config.get("workers", ())) > 1:
+            source += f" · {config['routing']} · {len(config['workers'])} workers"
         wait, label = "gateway_queue_ms", "Queue p95"
         description = ("Queue p95 measures waiting inside InferGrid. Ollama can also queue requests "
                        "after admission. The orange segment shows the measured duration aligned to "
@@ -119,6 +143,8 @@ latency at the 95th percentile. Compare it with output tokens per second as clie
     sections.append(table(["Clients", "OK %", "Req/s", "Tok/s", "p50", "p95", "p99", "TTFT p95", label],
                           [[s["clients"], *(number(s[k]) for k in fields)] for s in totals]))
     sections.append(f"<p>{description} A dash means unavailable. Small samples give rough tail estimates.</p>")
+    if distribution and len(config.get("workers", ())) > 1:
+        sections.append(worker_table(distribution))
     sections.append('<h2>Request timelines</h2><p>Each row starts at dispatch. Read across to see when '
                     'text first arrived and when the request finished. Each group uses its own time scale.</p>')
     legend = [("wait", "Waiting for CPU slot")] if cpu else []

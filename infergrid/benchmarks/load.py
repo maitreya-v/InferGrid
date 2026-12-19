@@ -12,7 +12,7 @@ from time import perf_counter_ns
 
 from ..backends.ollama import MODEL, generate
 from ..gateway.client import generate_via_gateway
-from ..metrics import Measurement, baseline, summarize
+from ..metrics import Measurement, baseline, summarize, worker_stats
 from .report import render
 from .workloads import fresh_prefixes, workload
 
@@ -26,19 +26,25 @@ def ollama_request(job, *, gateway_port=None, settings=None):
         if first_ns is None:
             first_ns = perf_counter_ns()
 
-    wait_ms = cost_ms = None
+    reply = None
     if gateway_port:
         reply = generate_via_gateway(gateway_port, job.prompt, job.limit, on_text)
         if settings is not None and reply.settings != settings:
             raise RuntimeError("Gateway settings changed during the benchmark")
-        result, wait_ms, cost_ms = reply.observation, reply.wait_ms, reply.estimated_cost_ms
+        result = reply.observation
     else:
         result = generate(job.prompt, job.limit, on_text)
     if first_ns is None:
         raise RuntimeError("No streamed text received")
     return Measurement(first_ns, result.prompt_tokens, result.cached_tokens,
                        result.output_tokens, result.prefill_ms, result.stop_reason,
-                       gateway_queue_ms=wait_ms, estimated_cost_ms=cost_ms)
+                       gateway_queue_ms=reply.wait_ms if reply else None,
+                       estimated_cost_ms=reply.estimated_cost_ms if reply else None,
+                       worker_port=reply.worker_port if reply else None,
+                       worker_active_before=reply.worker_active_before if reply else None,
+                       worker_work_ms_before=reply.worker_work_ms_before if reply else None,
+                       worker_static_ms_before=reply.worker_static_ms_before if reply else None,
+                       decode_ms=result.decode_ms)
 
 
 def run_level(request, jobs, clients):
@@ -80,6 +86,11 @@ def run_level(request, jobs, clients):
             slot_wait_ms=result.slot_wait_ms if result else None,
             gateway_queue_ms=result.gateway_queue_ms if result else None,
             estimated_cost_ms=result.estimated_cost_ms if result else None,
+            worker_port=result.worker_port if result else None,
+            worker_active_before=result.worker_active_before if result else None,
+            worker_work_ms_before=result.worker_work_ms_before if result else None,
+            worker_static_ms_before=result.worker_static_ms_before if result else None,
+            decode_ms=result.decode_ms if result else None,
         ))
     return rows
 
@@ -118,6 +129,7 @@ def sweep(args, request, directory):
         config["label_prefixes"] = fresh_prefixes(len(args.clients))
     (directory / "run.json").write_text(json.dumps(config, indent=2) + "\n")
     records, summary, reference = [], [], {}
+    distribution = []
     print("Latency and time to first text (TTFT) in ms")
     columns = "Clients        OK      p50      p95      p99 TTFT p50 TTFT p95    req/s    tok/s"
     if args.backend == "gateway":
@@ -141,23 +153,37 @@ def sweep(args, request, directory):
         # Persist each completed level even if a later one is interrupted.
         write_csv(directory / "requests.csv", records)
         write_csv(directory / "summary.csv", summary)
+        if config.get("workers"):
+            distribution.extend(worker_stats(rows, config["workers"]))
+            write_csv(directory / "workers.csv", distribution)
 
     report = directory / "report.html"
-    report.write_text(render(config, records, summary), encoding="utf-8")
+    report.write_text(render(config, records, summary, distribution), encoding="utf-8")
     if args.requests < 100:
         print("Small samples: treat tail percentiles as exploratory. Try --requests 100 or more.")
     print(f"Report saved to {report}")
-    return summary
+    return summary, distribution
 
 
 def execute(args, request, directory):
-    stats = sweep(args, request, directory)
+    stats, _ = sweep(args, request, directory)
     return all(row["succeeded"] == row["requests"] for row in stats)
 
 
 def gateway_source(args):
     """Capture server settings from the unmeasured warm-up, then enforce them."""
-    settings = generate_via_gateway(args.port, "Say hello.", 4).settings
+    first = generate_via_gateway(args.port, "Say hello.", 4)
+    settings = first.settings
+    warmed = {first.worker_port}
+    for _ in settings.workers[1:]:
+        reply = generate_via_gateway(args.port, "Say hello.", 4)
+        if reply.settings != settings:
+            raise RuntimeError("Gateway settings changed during warm-up")
+        warmed.add(reply.worker_port)
+    if warmed != set(settings.workers):
+        raise RuntimeError("Warm-up missed a worker. Check for other traffic on this gateway.")
+    args.workers = settings.workers
+    args.routing = settings.routing
     args.gateway_concurrency = settings.concurrency
     args.gateway_queue_size = settings.queue_size
     args.policy = settings.policy
@@ -165,6 +191,8 @@ def gateway_source(args):
     aging = f" ({settings.aging_ms} ms)" if settings.aging_ms else ""
     print(f"{settings.policy.upper()}{aging} gateway on port {args.port} | "
           f"{settings.concurrency} active | {settings.queue_size} waiting | Q p95 in ms")
+    if len(settings.workers) > 1:
+        print(f"Routing {settings.routing} | local worker ports {list(settings.workers)}")
     return partial(ollama_request, gateway_port=args.port, settings=settings)
 
 

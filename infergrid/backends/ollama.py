@@ -68,9 +68,9 @@ def read_stream(lines, start, on_text=None):
 
 
 @contextmanager
-def local_request(payload, *, gateway_port=None):
+def local_request(payload, *, gateway_port=None, worker_port=11434):
     body = json.dumps(payload)
-    port = gateway_port or 11434
+    port = gateway_port or worker_port
     target = "Gateway" if gateway_port else "Ollama"
     client = HTTPConnection("127.0.0.1", port, timeout=120)
     try:
@@ -86,8 +86,8 @@ def local_request(payload, *, gateway_port=None):
             raise RuntimeError(f"Cannot reach InferGrid on port {port}. "
                                f"Start 'python3 -m infergrid serve --port {port}'.") from error
         raise RuntimeError(
-            f"Cannot reach local Ollama on port 11434 ({error}). "
-            "Check 'ollama list' in Terminal. If Ollama is stopped, start 'ollama serve'."
+            f"Cannot reach local Ollama on port {port} ({error}). "
+            f"Check the worker or start 'OLLAMA_HOST=127.0.0.1:{port} ollama serve'."
         ) from error
     finally:
         client.close()

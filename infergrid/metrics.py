@@ -16,6 +16,11 @@ class Measurement:
     slot_wait_ms: float | None = None  # CPU worker pool only
     gateway_queue_ms: float | None = None  # Admission wait, excluding Ollama's internal queue
     estimated_cost_ms: float | None = None
+    worker_port: int | None = None
+    worker_active_before: int | None = None
+    worker_work_ms_before: float | None = None
+    worker_static_ms_before: float | None = None
+    decode_ms: float | None = None
 
 
 def percentile(values, p):
@@ -63,3 +68,20 @@ def summarize(rows, reference):
         stats["max_gateway_queue_ms"] = max(waits, default=None) if len(waits) == len(ok) else None
         summaries.append(stats)
     return summaries
+
+
+def worker_stats(rows, ports):
+    """Break down completed work by worker, using the same wall clock as the level."""
+    wall_ms = max(r["end_ms"] for r in rows) - min(r["start_ms"] for r in rows)
+    stats = []
+    for port in ports:
+        done = [r for r in rows if r["success"] and r["worker_port"] == port]
+        tokens = sum(r["output_tokens"] for r in done)
+        durations = [r["decode_ms"] for r in done if r.get("decode_ms") is not None]
+        per_token = sum(durations) / tokens if tokens and len(durations) == len(done) else None
+        stats.append(dict(clients=rows[0]["clients"], worker_port=port, completed=len(done),
+                          decode_ms_per_token=per_token,
+                          long_outputs=sum(r["kind"] == "decode" for r in done),
+                          output_tokens=tokens, tokens_per_s=tokens * 1000 / wall_ms if wall_ms else None,
+                          p95_latency_ms=percentile([r["latency_ms"] for r in done], 95)))
+    return stats

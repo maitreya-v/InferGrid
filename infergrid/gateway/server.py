@@ -7,7 +7,8 @@ import json
 from threading import Thread
 
 from ..backends.ollama import MODEL, generation_payload, local_request
-from . import DEFAULT_AGING_MS
+from . import DEFAULT_AGING_MS, DEFAULT_WORKERS
+from .routing import Router
 from .scheduler import QueueFull, Scheduler, estimate_cost_ns
 
 MAX_BODY = 64 * 1024
@@ -46,7 +47,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self.reply(200, self.server.scheduler.snapshot())
+            self.reply(200, {**self.server.scheduler.snapshot(), **self.server.router.snapshot()})
         else:
             self.reply(404, {"error": "Unknown endpoint"})
 
@@ -72,7 +73,8 @@ class Handler(BaseHTTPRequestHandler):
         cost_ns = estimate_cost_ns(payload["prompt"], payload["options"]["num_predict"])
         try:
             with scheduler.slot(cost_ns=cost_ns) as wait_ns:
-                self.forward(payload, wait_ns, cost_ns)
+                with self.server.router.reserve(cost_ns, output_limit=payload["options"]["num_predict"]) as assignment:
+                    self.forward(payload, wait_ns, cost_ns, assignment)
         except QueueFull:
             self.reply(429, {"error": "Gateway queue full"})
         except TimeoutError:
@@ -80,14 +82,21 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
-    def forward(self, payload, wait_ns, cost_ns):
+    def forward(self, payload, wait_ns, cost_ns, assignment):
         started = False
         try:
-            with local_request(payload) as (upstream, _):
+            with local_request(payload, worker_port=assignment.port) as (upstream, _):
                 started = True
                 self.send_response(200)
                 self.send_header("Content-Type", "application/x-ndjson")
                 self.send_header("X-InferGrid-Queue-Ns", str(wait_ns))
+                router = self.server.router
+                self.send_header("X-InferGrid-Routing", router.policy)
+                self.send_header("X-InferGrid-Workers", ",".join(map(str, router.ports)))
+                self.send_header("X-InferGrid-Worker", str(assignment.port))
+                self.send_header("X-InferGrid-Active-Before", str(assignment.active_before))
+                self.send_header("X-InferGrid-Work-Before-Ns", str(assignment.work_ns_before))
+                self.send_header("X-InferGrid-Static-Before-Ns", str(assignment.static_ns_before))
                 scheduler = self.server.scheduler
                 self.send_header("X-InferGrid-Concurrency", str(scheduler.concurrency))
                 self.send_header("X-InferGrid-Queue-Size", str(scheduler.queue_size))
@@ -97,11 +106,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("X-InferGrid-Aging-Ms", str(scheduler.aging_ms))
                 self.end_headers()
                 for line in upstream:
+                    if assignment.stream is not None:
+                        router.observe(assignment, line)
                     # BaseHTTPRequestHandler's default writer sends immediately.
                     self.wfile.write(line)
         except (OSError, HTTPException, RuntimeError) as exc:
             if not started:
-                self.reply(502, {"error": f"Ollama unavailable: {exc}"})
+                self.reply(502, {"error": f"Ollama worker {assignment.port} unavailable: {exc}"})
             # Once headers are sent, close the stream. The client requires a final
             # done event and will record a truncated stream as a failed request.
 
@@ -109,15 +120,22 @@ class Handler(BaseHTTPRequestHandler):
 class Gateway(ThreadingHTTPServer):
     request_queue_size = 128
 
-    def __init__(self, port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS):
+    def __init__(self, port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
+                 *, workers=DEFAULT_WORKERS, routing="round-robin"):
+        self.router = Router(workers, routing)
+        if port in self.router.ports:
+            raise ValueError("The gateway and its workers need different ports")
         self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms)
         super().__init__(("127.0.0.1", port), Handler)
+        if self.server_port in self.router.ports:
+            self.server_close()
+            raise ValueError("Temporary gateway port overlaps an offline worker. Start all workers first.")
 
 
 @contextmanager
-def temporary_gateway(concurrency, queue_size, policy, aging_ms):
+def temporary_gateway(concurrency, queue_size, policy, aging_ms, **routing_options):
     """Use a free loopback port for one comparison sweep. Leave existing servers alone."""
-    with Gateway(0, concurrency, queue_size, policy, aging_ms) as gateway:
+    with Gateway(0, concurrency, queue_size, policy, aging_ms, **routing_options) as gateway:
         thread = Thread(target=gateway.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         try:
@@ -127,10 +145,11 @@ def temporary_gateway(concurrency, queue_size, policy, aging_ms):
             thread.join()
 
 
-def serve(port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS):
-    with Gateway(port, concurrency, queue_size, policy, aging_ms) as gateway:
+def serve(port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
+          *, workers=DEFAULT_WORKERS, routing="round-robin"):
+    with Gateway(port, concurrency, queue_size, policy, aging_ms, workers=workers, routing=routing) as gateway:
         print(f"{policy.upper()} gateway at http://127.0.0.1:{port} | {concurrency} active | "
-              f"{queue_size} waiting | {MODEL}", flush=True)
+              f"{queue_size} waiting | {MODEL} | {routing} on {list(workers)}", flush=True)
         try:
             gateway.serve_forever()
         except KeyboardInterrupt:

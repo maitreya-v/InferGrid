@@ -9,12 +9,15 @@ from time import perf_counter_ns
 from . import DEFAULT_AGING_MS, POLICIES
 
 
+DEFAULT_DECODE_NS = 4_400_000
+
+
 def estimate_cost_ns(prompt, output_limit):
     """Approximate marginal work from the local Qwen length experiments."""
     # Four characters per input token is a rough English-text heuristic.
     # Treat the output cap as an upper bound. Never inspect benchmark labels.
     input_tokens = (len(prompt) + 3) // 4
-    return input_tokens * 110_000 + output_limit * 4_400_000
+    return input_tokens * 110_000 + output_limit * DEFAULT_DECODE_NS
 
 
 class QueueFull(Exception):

@@ -8,7 +8,7 @@ from threading import BrokenBarrierError
 from .backends.ollama import MODEL, generate
 from .benchmarks import experiments, load
 from .benchmarks.workloads import PROMPT
-from .gateway import DEFAULT_AGING_MS, DEFAULT_PORT, POLICIES
+from .gateway import DEFAULT_AGING_MS, DEFAULT_PORT, DEFAULT_WORKERS, POLICIES, ROUTING_POLICIES
 
 
 def repeat_count(value):
@@ -41,17 +41,22 @@ def parse_args(argv=None):
     commands.add_parser("cpu-reference", help="reproduce CPU examples on the original Mac")
     server = commands.add_parser("serve", help="run the local scheduling gateway in front of Ollama")
     server.add_argument("--port", type=gateway_port, default=DEFAULT_PORT)
-    server.add_argument("--policy", choices=POLICIES, default="fifo")
+    server.add_argument("--routing", choices=ROUTING_POLICIES, default="round-robin")
 
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
     benchmark.add_argument("--workload", choices=["mixed", "uniform"], default="mixed")
     benchmark.add_argument("--backend", choices=["ollama", "gateway", "cpu"], default="ollama")
     benchmark.add_argument("--port", type=gateway_port, help="local gateway port (default 8080)")
-    compare = commands.add_parser("compare", help="benchmark FIFO, SJF and SJF with aging in sequence")
+    compare = commands.add_parser("compare", help="compare queue policies or, with --workers, routing strategies")
     compare.add_argument("--reverse", action="store_true", help="reverse the policy order")
+    compare.add_argument("--routes", nargs="+", choices=ROUTING_POLICIES,
+                         help="compare selected routers with --workers, using the first as baseline")
     compare.set_defaults(backend="gateway", workload="mixed")
 
     for cmd in (server, compare):
+        cmd.add_argument("--workers", type=int, nargs="+", metavar="PORT",
+                         help="local Ollama ports (compare routing with two or more ports)")
+        cmd.add_argument("--policy", choices=POLICIES, help="fixed scheduling policy for serving or routing (default FIFO)")
         cmd.add_argument("--concurrency", type=int, default=4, help="active generation limit (default 4)")
         cmd.add_argument("--queue-size", type=int, default=64, help="waiting capacity (default 64)")
         cmd.add_argument("--aging-ms", type=int, help="time to maximum priority for sjf-aging (default 750)")
@@ -64,12 +69,27 @@ def parse_args(argv=None):
         cmd.add_argument("--slots", type=int, help="Ollama parallelism label only, or CPU pool size")
 
     args = parser.parse_args(argv)
+    if args.command == "compare" and args.routes is not None:
+        if not args.workers or len(set(args.routes)) != len(args.routes) or len(args.routes) < 2:
+            compare.error("--routes requires --workers and at least two distinct routing strategies")
     if args.command in ("serve", "compare"):
         cmd = server if args.command == "serve" else compare
+        if args.workers is not None:
+            if any(not 1 <= p <= 65535 for p in args.workers) or len(args.workers) != len(set(args.workers)):
+                cmd.error("provide distinct worker ports from 1 through 65535")
+            if cmd is compare and len(args.workers) < 2:
+                cmd.error("routing comparisons require at least two workers")
+            if cmd is server and args.port in args.workers:
+                cmd.error("the gateway cannot route to its own port")
+        elif cmd is server:
+            args.workers = DEFAULT_WORKERS
+        elif args.policy is not None:
+            cmd.error("compare --policy requires --workers to hold scheduling fixed")
+        args.policy = args.policy or "fifo"
         if args.concurrency < 1 or args.queue_size < 0:
             cmd.error("use positive --concurrency and nonnegative --queue-size")
         if args.aging_ms is not None:
-            if args.command == "serve" and args.policy != "sjf-aging":
+            if args.workers and args.policy != "sjf-aging":
                 cmd.error("--aging-ms requires --policy sjf-aging")
             if args.aging_ms <= 0:
                 cmd.error("--aging-ms must be positive")
@@ -124,7 +144,8 @@ def main(argv=None):
             cpu_reference.run(output / "experiments")
         elif args.command == "serve":
             from .gateway.server import serve
-            serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms)
+            serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms,
+                  workers=args.workers, routing=args.routing)
         elif args.command == "compare":
             from .benchmarks.compare import run
             run(args, output / "comparisons")
