@@ -5,6 +5,8 @@ from http.client import HTTPException
 from pathlib import Path
 from threading import BrokenBarrierError
 
+from .backends import vllm
+from .backends.endpoints import endpoint
 from .backends.ollama import MODEL, generate
 from .benchmarks import experiments, load
 from .benchmarks.workloads import PROMPT
@@ -39,23 +41,30 @@ def parse_args(argv=None):
     experiment.add_argument("--repeats", type=repeat_count, default=5)
 
     commands.add_parser("cpu-reference", help="reproduce CPU examples on the original Mac")
-    server = commands.add_parser("serve", help="run the local scheduling gateway in front of Ollama")
+    server = commands.add_parser("serve", help="run the inference gateway")
+    server.add_argument("--bind", default="127.0.0.1", choices=("127.0.0.1", "0.0.0.0"))
     server.add_argument("--port", type=gateway_port, default=DEFAULT_PORT)
     server.add_argument("--routing", choices=ROUTING_POLICIES, default="round-robin")
 
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
     benchmark.add_argument("--workload", choices=["mixed", "uniform"], default="mixed")
-    benchmark.add_argument("--backend", choices=["ollama", "gateway", "cpu"], default="ollama")
-    benchmark.add_argument("--port", type=gateway_port, help="local gateway port (default 8080)")
+    benchmark.add_argument("--backend", choices=["ollama", "vllm", "gateway", "cpu"], default="ollama")
+    benchmark.add_argument("--port", type=gateway_port, help="gateway port (default 8080)")
     compare = commands.add_parser("compare", help="compare queue policies or, with --workers, routing strategies")
     compare.add_argument("--reverse", action="store_true", help="reverse the policy order")
     compare.add_argument("--routes", nargs="+", choices=ROUTING_POLICIES,
                          help="compare selected routers with --workers, using the first as baseline")
     compare.set_defaults(backend="gateway", workload="mixed")
 
+    for cmd in (observe, benchmark):
+        cmd.add_argument("--endpoint", type=endpoint, help="direct vLLM host:port or port (default 8000)")
+    observe.add_argument("--backend", choices=["ollama", "vllm"], default="ollama")
+    for cmd in (observe, benchmark, server, compare):
+        cmd.add_argument("--model", type=vllm.model_name, help="served model name for vLLM")
     for cmd in (server, compare):
-        cmd.add_argument("--workers", type=int, nargs="+", metavar="PORT",
-                         help="local Ollama ports (compare routing with two or more ports)")
+        cmd.add_argument("--engine", choices=["ollama", "vllm"], default="ollama")
+        cmd.add_argument("--workers", type=endpoint, nargs="+", metavar="HOST:PORT",
+                         help="distinct worker host:port addresses or local ports")
         cmd.add_argument("--policy", choices=POLICIES, help="fixed scheduling policy for serving or routing (default FIFO)")
         cmd.add_argument("--concurrency", type=int, default=4, help="active generation limit (default 4)")
         cmd.add_argument("--queue-size", type=int, default=64, help="waiting capacity (default 64)")
@@ -69,20 +78,29 @@ def parse_args(argv=None):
         cmd.add_argument("--slots", type=int, help="Ollama parallelism label only, or CPU pool size")
 
     args = parser.parse_args(argv)
+    if hasattr(args, "model"):
+        engine = getattr(args, "engine", None) or getattr(args, "backend", None)
+        if engine != "vllm" and (args.model or getattr(args, "endpoint", None)):
+            parser.error("--model and --endpoint are for vLLM")
+        args.model = (args.model or vllm.MODEL) if engine == "vllm" else MODEL
+        if hasattr(args, "endpoint") and engine == "vllm":
+            args.endpoint = args.endpoint or 8000
     if args.command == "compare" and args.routes is not None:
         if not args.workers or len(set(args.routes)) != len(args.routes) or len(args.routes) < 2:
             compare.error("--routes requires --workers and at least two distinct routing strategies")
     if args.command in ("serve", "compare"):
         cmd = server if args.command == "serve" else compare
         if args.workers is not None:
-            if any(not 1 <= p <= 65535 for p in args.workers) or len(args.workers) != len(set(args.workers)):
+            if len(args.workers) != len(set(args.workers)):
                 cmd.error("provide distinct worker ports from 1 through 65535")
             if cmd is compare and len(args.workers) < 2:
                 cmd.error("routing comparisons require at least two workers")
             if cmd is server and args.port in args.workers:
                 cmd.error("the gateway cannot route to its own port")
         elif cmd is server:
-            args.workers = DEFAULT_WORKERS
+            args.workers = (8000,) if args.engine == "vllm" else DEFAULT_WORKERS
+            if args.port in args.workers:
+                cmd.error("the gateway cannot route to itself")
         elif args.policy is not None:
             cmd.error("compare --policy requires --workers to hold scheduling fixed")
         args.policy = args.policy or "fifo"
@@ -118,14 +136,22 @@ def parse_args(argv=None):
 
 
 def observe(args):
-    print(f"Prompt  {args.prompt}\n{MODEL}  ", end="", flush=True)
-    result = generate(args.prompt, args.tokens, lambda text: print(text, end="", flush=True))
+    print(f"Prompt  {args.prompt}\n{args.model}  ", end="", flush=True)
+
+    def output(text):
+        print(text, end="", flush=True)
+
+    if args.backend == "vllm":
+        result = vllm.generate(args.prompt, args.tokens, output, worker=args.endpoint, model=args.model)
+    else:
+        result = generate(args.prompt, args.tokens, output)
 
     cache = "unknown" if result.cached_tokens is None else result.cached_tokens
     print(f"\n\nInput     {result.prompt_tokens} tokens ({cache} cached)")
     print(f"Output    {result.output_tokens} tokens (finish: {result.stop_reason})")
-    print(f"\nServer    Load {result.load_ms:.1f} ms  |  Prefill {result.prefill_ms:.1f} ms"
-          f"  |  Decode {result.decode_ms:.1f} ms")
+    if result.load_ms is not None:
+        print(f"\nServer    Load {result.load_ms:.1f} ms  |  Prefill {result.prefill_ms:.1f} ms"
+              f"  |  Decode {result.decode_ms:.1f} ms")
     print(f"Client    First text {result.ttft_ms:.1f} ms  |  Finished {result.latency_ms:.1f} ms")
     if result.tokens_per_second is not None:
         print(f"Speed     {result.tokens_per_second:.1f} output tokens/s during generation")
@@ -145,7 +171,7 @@ def main(argv=None):
         elif args.command == "serve":
             from .gateway.server import serve
             serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms,
-                  workers=args.workers, routing=args.routing)
+                  workers=args.workers, routing=args.routing, bind=args.bind, engine=args.engine, model=args.model)
         elif args.command == "compare":
             from .benchmarks.compare import run
             run(args, output / "comparisons")

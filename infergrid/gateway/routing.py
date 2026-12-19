@@ -1,4 +1,4 @@
-"""Select and reserve local Ollama workers for admitted requests."""
+"""Select and reserve inference workers for admitted requests."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -6,13 +6,14 @@ import json
 from threading import Lock
 from time import perf_counter_ns
 
+from ..backends.endpoints import endpoint
 from . import DEFAULT_WORKERS, ROUTING_POLICIES
 from .progress import DecodeHistory, StreamProgress
 
 
 @dataclass
 class _Worker:
-    port: int
+    port: int | str
     active: int = 0
     work_ns: int = 0
     assigned: int = 0
@@ -27,7 +28,7 @@ class _Worker:
 
 @dataclass(frozen=True)
 class Assignment:
-    port: int
+    port: int | str
     active_before: int
     work_ns_before: int
     static_ns_before: int
@@ -38,11 +39,11 @@ class Router:
     """Keep the selection and accounting atomic without locking during inference."""
 
     def __init__(self, ports=DEFAULT_WORKERS, policy="round-robin"):
-        self.ports = tuple(ports)
-        if not self.ports or any(not 1 <= port <= 65535 for port in self.ports):
+        self.ports = tuple(map(endpoint, ports))
+        if not self.ports:
             raise ValueError("Provide local worker ports from 1 through 65535")
         if len(self.ports) != len(set(self.ports)):
-            raise ValueError("Each worker needs a distinct port")
+            raise ValueError("Each worker needs a distinct address")
         if policy not in ROUTING_POLICIES:
             raise ValueError("Unknown routing policy")
         self.policy = policy

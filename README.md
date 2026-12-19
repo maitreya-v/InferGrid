@@ -1,6 +1,8 @@
 # InferGrid
 
-InferGrid measures local LLM inference with Ollama. Stream a single answer, compare prompt and output lengths, or measure how throughput and latency change as more clients share one model.
+InferGrid is a streaming inference gateway and benchmark suite for Ollama and vLLM. It schedules requests, routes them across workers and measures user-visible latency alongside throughput.
+
+See the [vLLM and streaming chat guide](docs/vllm.md) for OpenAI-compatible streaming, model selection and remote workers.
 
 ## Quick start
 

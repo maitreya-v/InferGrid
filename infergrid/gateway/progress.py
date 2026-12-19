@@ -51,6 +51,10 @@ class StreamProgress:
         if event.get("done") is True:
             self.done = True
             duration = event.get("eval_duration")
+            # vLLM only reports token counts. Estimate service rate from the
+            # observed interval, excluding the initial chunk and prefill.
+            if duration is None and counted and self.chunks > 1 and self.first_ns is not None:
+                duration = round((now_ns - self.first_ns) * self.chunks / (self.chunks - 1))
             if counted and self.chunks and type(duration) is int and 0 < duration < 2**63:
                 history.learn(count, duration, self.chunks)
             return

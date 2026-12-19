@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 
-from ..backends.ollama import Observation, generation_payload, local_request, read_stream
+from ..backends.endpoints import endpoint
+from ..backends.vllm import model_name
+from ..backends.ollama import MODEL, Observation, generation_payload, local_request, read_stream
 from . import DEFAULT_WORKERS, POLICIES, ROUTING_POLICIES
 
 
@@ -12,8 +14,10 @@ class Settings:
     concurrency: int
     queue_size: int
     aging_ms: int | None
-    workers: tuple[int, ...] = DEFAULT_WORKERS
+    workers: tuple[int | str, ...] = DEFAULT_WORKERS
     routing: str = "round-robin"
+    engine: str = "ollama"
+    model: str = MODEL
 
 
 @dataclass(frozen=True)
@@ -22,7 +26,7 @@ class GatewayResponse:
     wait_ms: float
     settings: Settings
     estimated_cost_ms: float | None
-    worker_port: int
+    worker_port: int | str
     worker_active_before: int | None
     worker_work_ms_before: float | None
     worker_static_ms_before: float | None
@@ -39,10 +43,12 @@ def generate_via_gateway(port, prompt, limit, on_text=None):
             policy = response.getheader("X-InferGrid-Policy", "fifo")
             # Gateways from before worker selection always forwarded to port 11434.
             routing = response.getheader("X-InferGrid-Routing", "round-robin")
-            workers = tuple(map(int, response.getheader("X-InferGrid-Workers", "11434").split(",")))
-            worker = int(response.getheader("X-InferGrid-Worker", "11434"))
+            engine = response.getheader("X-InferGrid-Engine", "ollama")
+            model = model_name(response.getheader("X-InferGrid-Model", MODEL))
+            workers = tuple(map(endpoint, response.getheader("X-InferGrid-Workers", "11434").split(",")))
+            worker = endpoint(response.getheader("X-InferGrid-Worker", "11434"))
             if (routing not in ROUTING_POLICIES or worker not in workers
-                    or len(workers) != len(set(workers)) or any(not 1 <= p <= 65535 for p in workers)):
+                    or len(workers) != len(set(workers)) or engine not in ("ollama", "vllm")):
                 raise ValueError
             active = response.getheader("X-InferGrid-Active-Before")
             work = response.getheader("X-InferGrid-Work-Before-Ns")
@@ -68,8 +74,8 @@ def generate_via_gateway(port, prompt, limit, on_text=None):
                 raise ValueError
         except ValueError as exc:
             raise RuntimeError("Invalid gateway headers. Check the InferGrid port.") from exc
-        settings = Settings(policy, concurrency, queue_size, aging_ms, workers, routing)
-        return GatewayResponse(read_stream(response, start, on_text), wait_ns / 1e6, settings,
+        settings = Settings(policy, concurrency, queue_size, aging_ms, workers, routing, engine, model)
+        return GatewayResponse(read_stream(response, start, on_text, timings=engine == "ollama"), wait_ns / 1e6, settings,
                                cost_ns / 1e6 if cost_ns is not None else None, worker, active,
                                work / 1e6 if work is not None else None,
                                static / 1e6 if static is not None else None)

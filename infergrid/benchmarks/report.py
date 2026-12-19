@@ -49,7 +49,7 @@ def table(headers, rows):
 
 
 def worker_table(distribution):
-    headers = ["Clients", "Port", "Completed", "Long outputs", "Tokens", "Tok/s", "Decode ms/token", "p95 ms"]
+    headers = ["Clients", "Worker", "Completed", "Long outputs", "Tokens", "Tok/s", "Decode ms/token", "p95 ms"]
     if "routing" in distribution[0]:
         headers.insert(1, "Routing")
     rows = []
@@ -60,7 +60,7 @@ def worker_table(distribution):
         if "routing" in entry:
             cells.insert(1, entry["routing"])
         rows.append(cells)
-    return ("<h2>Worker distribution</h2><p>Completed requests by local port. "
+    return ("<h2>Worker distribution</h2><p>Completed requests by worker address. "
             "Tok/s uses elapsed time for the client level. Decode ms/token divides total worker decode time by output tokens. "
             "The long-output column counts requests with a 96-token cap.</p>" + table(headers, rows))
 
@@ -87,7 +87,7 @@ def timeline(rows):
             if wait is not None:
                 tip += f' Gateway queue {wait:.1f} ms.'
             if r.get("worker_port") is not None:
-                tip += f' Worker port {r["worker_port"]}.'
+                tip += f' Worker {r["worker_port"]}.'
             if r.get("worker_static_ms_before") is not None and r.get("worker_work_ms_before") is not None:
                 tip += (f' Work at dispatch {r["worker_work_ms_before"]:.1f} ms'
                         f' (original estimates {r["worker_static_ms_before"]:.1f} ms).')
@@ -110,6 +110,8 @@ def render(config, records, summaries, distribution=()):
     cpu = config["backend"] == "cpu"
     slots = config["slots"] or "unspecified"
     source = f"CPU · {slots} configured slots" if cpu else f"Ollama · reported slots {slots}"
+    if config["backend"] == "vllm":
+        source = "vLLM · OpenAI streaming"
     totals = [s for s in summaries if s["kind"] == "all"]
     wait = "slot_wait_ms" if cpu else "excess_ttft_ms"
     label = "Wait p95" if cpu else "Extra TTFT p95"
@@ -122,11 +124,11 @@ def render(config, records, summaries, distribution=()):
         if config.get("aging_ms"):
             policy += f" ({config['aging_ms']} ms)"
         source = (f"{policy} gateway · {config['gateway_concurrency']} active · "
-                  f"{config['gateway_queue_size']} waiting capacity · Ollama slots {slots} (label)")
+                  f"{config['gateway_queue_size']} waiting capacity · {config.get('engine', 'ollama')} slots {slots} (label)")
         if len(config.get("workers", ())) > 1:
             source += f" · {config['routing']} · {len(config['workers'])} workers"
         wait, label = "gateway_queue_ms", "Queue p95"
-        description = ("Queue p95 measures waiting inside InferGrid. Ollama can also queue requests "
+        description = ("Queue p95 measures waiting inside InferGrid. Workers can also queue requests "
                        "after admission. The orange segment shows the measured duration aligned to "
                        "client dispatch, which precedes arrival at the gateway.")
     sections = [f"""<!doctype html><html lang="en"><head><meta charset="utf-8">

@@ -1,4 +1,4 @@
-"""Loopback-only, streaming subset of Ollama's generate API."""
+"""Streaming inference gateway."""
 
 from contextlib import contextmanager
 from http.client import HTTPException
@@ -6,8 +6,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Thread
 
+from ..backends import vllm
 from ..backends.ollama import MODEL, generation_payload, local_request
 from . import DEFAULT_AGING_MS, DEFAULT_WORKERS
+from .chat import ChatStream, parse_chat
 from .routing import Router
 from .scheduler import QueueFull, Scheduler, estimate_cost_ns
 
@@ -52,7 +54,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "Unknown endpoint"})
 
     def do_POST(self):
-        if self.path != "/api/generate":
+        if self.path not in ("/api/generate", "/v1/chat/completions"):
             return self.reply(404, {"error": "Unknown endpoint"})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error": "Expected application/json"})
@@ -65,7 +67,13 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(size)
             if len(body) != size:
                 raise ValueError("Incomplete body")
-            payload = parse_payload(body)
+            self.chat = None
+            if self.path == "/v1/chat/completions":
+                model = getattr(self.server, "model", MODEL)
+                payload, usage = parse_chat(body, model)
+                self.chat = ChatStream(model, usage)
+            else:
+                payload = parse_payload(body)
         except (ValueError, RecursionError) as exc:
             return self.reply(400, {"error": str(exc)})
 
@@ -85,10 +93,16 @@ class Handler(BaseHTTPRequestHandler):
     def forward(self, payload, wait_ns, cost_ns, assignment):
         started = False
         try:
-            with local_request(payload, worker_port=assignment.port) as (upstream, _):
+            engine = getattr(self.server, "engine", "ollama")
+            model = getattr(self.server, "model", MODEL)
+            source = (vllm.request(payload, assignment.port, model) if engine == "vllm"
+                      else local_request(payload, worker_port=assignment.port))
+            with source as (upstream, _):
                 started = True
                 self.send_response(200)
-                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Content-Type", "text/event-stream" if self.chat else "application/x-ndjson")
+                self.send_header("X-InferGrid-Engine", engine)
+                self.send_header("X-InferGrid-Model", model)
                 self.send_header("X-InferGrid-Queue-Ns", str(wait_ns))
                 router = self.server.router
                 self.send_header("X-InferGrid-Routing", router.policy)
@@ -109,10 +123,16 @@ class Handler(BaseHTTPRequestHandler):
                     if assignment.stream is not None:
                         router.observe(assignment, line)
                     # BaseHTTPRequestHandler's default writer sends immediately.
-                    self.wfile.write(line)
-        except (OSError, HTTPException, RuntimeError) as exc:
+                    if self.chat:
+                        event = json.loads(line)
+                        if not isinstance(event, dict) or "error" in event:
+                            raise RuntimeError("Invalid chat stream")
+                        self.wfile.write(self.chat.encode(event))
+                    else:
+                        self.wfile.write(line)
+        except (OSError, HTTPException, RuntimeError, ValueError, KeyError) as exc:
             if not started:
-                self.reply(502, {"error": f"Ollama worker {assignment.port} unavailable: {exc}"})
+                self.reply(502, {"error": f"{engine} worker {assignment.port} unavailable: {exc}"})
             # Once headers are sent, close the stream. The client requires a final
             # done event and will record a truncated stream as a failed request.
 
@@ -121,12 +141,13 @@ class Gateway(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
-                 *, workers=DEFAULT_WORKERS, routing="round-robin"):
+                 *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL):
+        self.engine, self.model = engine, vllm.model_name(model)
         self.router = Router(workers, routing)
         if port in self.router.ports:
             raise ValueError("The gateway and its workers need different ports")
         self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms)
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((bind, port), Handler)
         if self.server_port in self.router.ports:
             self.server_close()
             raise ValueError("Temporary gateway port overlaps an offline worker. Start all workers first.")
@@ -146,10 +167,11 @@ def temporary_gateway(concurrency, queue_size, policy, aging_ms, **routing_optio
 
 
 def serve(port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
-          *, workers=DEFAULT_WORKERS, routing="round-robin"):
-    with Gateway(port, concurrency, queue_size, policy, aging_ms, workers=workers, routing=routing) as gateway:
-        print(f"{policy.upper()} gateway at http://127.0.0.1:{port} | {concurrency} active | "
-              f"{queue_size} waiting | {MODEL} | {routing} on {list(workers)}", flush=True)
+          *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL):
+    with Gateway(port, concurrency, queue_size, policy, aging_ms, workers=workers, routing=routing,
+                 bind=bind, engine=engine, model=model) as gateway:
+        print(f"{policy.upper()} gateway at http://{bind}:{port} | {concurrency} active | "
+              f"{queue_size} waiting | {engine} {model} | {routing} on {list(workers)}", flush=True)
         try:
             gateway.serve_forever()
         except KeyboardInterrupt:

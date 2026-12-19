@@ -11,12 +11,12 @@ class Measurement:
     prompt_tokens: int
     cached_tokens: int | None
     output_tokens: int
-    prefill_ms: float
+    prefill_ms: float | None
     stop_reason: str
     slot_wait_ms: float | None = None  # CPU worker pool only
     gateway_queue_ms: float | None = None  # Admission wait, excluding Ollama's internal queue
     estimated_cost_ms: float | None = None
-    worker_port: int | None = None
+    worker_port: int | str | None = None
     worker_active_before: int | None = None
     worker_work_ms_before: float | None = None
     worker_static_ms_before: float | None = None

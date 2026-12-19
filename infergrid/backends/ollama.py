@@ -6,6 +6,7 @@ from http.client import HTTPConnection
 import json
 from time import perf_counter_ns
 
+from .endpoints import address
 
 MODEL = "qwen2.5:0.5b"
 NS_PER_MS = 1_000_000
@@ -16,9 +17,9 @@ class Observation:
     prompt_tokens: int
     cached_tokens: int | None
     output_tokens: int
-    load_ms: float
-    prefill_ms: float
-    decode_ms: float
+    load_ms: float | None
+    prefill_ms: float | None
+    decode_ms: float | None
     ttft_ms: float
     latency_ms: float
     stop_reason: str
@@ -28,7 +29,7 @@ class Observation:
         return self.output_tokens * 1000 / self.decode_ms if self.decode_ms else None
 
 
-def read_stream(lines, start, on_text=None):
+def read_stream(lines, start, on_text=None, *, timings=True):
     """Use client timestamps for user-visible latency and server counters for compute."""
     first = None
     for line in lines:
@@ -55,9 +56,9 @@ def read_stream(lines, start, on_text=None):
                     prompt_tokens=event["prompt_eval_count"],
                     cached_tokens=event.get("prompt_eval_cached_count"),
                     output_tokens=event["eval_count"],
-                    load_ms=event["load_duration"] / NS_PER_MS,
-                    prefill_ms=event["prompt_eval_duration"] / NS_PER_MS,
-                    decode_ms=event["eval_duration"] / NS_PER_MS,
+                    load_ms=event["load_duration"] / NS_PER_MS if timings else None,
+                    prefill_ms=event["prompt_eval_duration"] / NS_PER_MS if timings else None,
+                    decode_ms=event["eval_duration"] / NS_PER_MS if timings else None,
                     ttft_ms=(first - start) / NS_PER_MS,
                     latency_ms=(now - start) / NS_PER_MS,
                     stop_reason=event.get("done_reason", "unknown"),
@@ -72,7 +73,7 @@ def local_request(payload, *, gateway_port=None, worker_port=11434):
     body = json.dumps(payload)
     port = gateway_port or worker_port
     target = "Gateway" if gateway_port else "Ollama"
-    client = HTTPConnection("127.0.0.1", port, timeout=120)
+    client = HTTPConnection(*address(port), timeout=120)
     try:
         start = perf_counter_ns()
         client.request("POST", "/api/generate", body, {"Content-Type": "application/json"})
@@ -82,6 +83,8 @@ def local_request(payload, *, gateway_port=None, worker_port=11434):
                 raise RuntimeError(f"{target} HTTP {response.status}: {detail}")
             yield response, start
     except (ConnectionRefusedError, PermissionError) as error:
+        if isinstance(port, str):
+            raise RuntimeError(f"Cannot reach {target} at {port}") from error
         if gateway_port:
             raise RuntimeError(f"Cannot reach InferGrid on port {port}. "
                                f"Start 'python3 -m infergrid serve --port {port}'.") from error

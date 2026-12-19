@@ -83,7 +83,7 @@ def report(args, rows, folder, order, distribution, baseline):
 <title>InferGrid · {title}</title><style>{STYLE}</style></head><body><main>
 <header><small>INFERGRID &nbsp; / &nbsp; COMPARISON</small><h1>{title}</h1>
 <p>{args.requests} mixed requests per level · {args.concurrency} active · {args.queue_size} waiting capacity
-· {context}seed {args.seed} · Ollama slots {args.slots or 'unspecified'} (label)</p></header>
+· {context}seed {args.seed} · {args.engine} slots {args.slots or 'unspecified'} (label)</p></header>
 <h2>Latency and throughput relative to {baseline.upper()}</h2>
 <p>Compare successful counts first. A negative change in short-request p95 means faster short replies.
 Check throughput and latency for long prompts (prefill) and long outputs (decode) alongside it.</p>
@@ -110,13 +110,16 @@ def run(args, output):
     distribution = []
     order = variants[::-1] if args.reverse else variants
     print(f"Mixed workload | {args.requests} requests per level | {args.concurrency} gateway slots | "
-          f"Ollama slots (label) {args.slots or 'unknown'}", flush=True)
+          f"{args.engine} slots (label) {args.slots or 'unknown'}", flush=True)
     # Sample jointly so each policy and client level has its own prompt namespace.
     levels = len(args.clients)
     prefixes = fresh_prefixes(levels * len(order))
     for index, variant in enumerate(order):
         policy = args.policy if args.workers else variant
         options = dict(workers=args.workers, routing=variant) if args.workers else {}
+        if args.engine == "vllm":
+            options.update(engine=args.engine, model=args.model)
+            options.setdefault("workers", (8000,))
         with temporary_gateway(args.concurrency, args.queue_size, policy, args.aging_ms, **options) as port:
             config = Namespace(backend="gateway", workload=args.workload, requests=args.requests,
                                seed=args.seed, clients=args.clients, slots=args.slots, port=port,

@@ -10,6 +10,7 @@ import json
 from threading import Barrier
 from time import perf_counter_ns
 
+from ..backends import vllm
 from ..backends.ollama import MODEL, generate
 from ..gateway.client import generate_via_gateway
 from ..metrics import Measurement, baseline, summarize, worker_stats
@@ -17,7 +18,7 @@ from .report import render
 from .workloads import fresh_prefixes, workload
 
 
-def ollama_request(job, *, gateway_port=None, settings=None):
+def ollama_request(job, *, gateway_port=None, settings=None, direct=None):
     """Timestamp the first nonempty chunk on the same clock as dispatch and finish."""
     first_ns = None
 
@@ -33,7 +34,7 @@ def ollama_request(job, *, gateway_port=None, settings=None):
             raise RuntimeError("Gateway settings changed during the benchmark")
         result = reply.observation
     else:
-        result = generate(job.prompt, job.limit, on_text)
+        result = (direct or generate)(job.prompt, job.limit, on_text)
     if first_ns is None:
         raise RuntimeError("No streamed text received")
     return Measurement(first_ns, result.prompt_tokens, result.cached_tokens,
@@ -123,7 +124,7 @@ def show(groups, gateway, mixed):
 
 def sweep(args, request, directory):
     directory.mkdir(parents=True, exist_ok=False)
-    config = {**vars(args), "model": MODEL, "started_utc": datetime.now(timezone.utc).isoformat()}
+    config = {**vars(args), "model": getattr(args, "model", MODEL), "started_utc": datetime.now(timezone.utc).isoformat()}
     config.pop("command", None)
     if "label_prefixes" not in config:
         config["label_prefixes"] = fresh_prefixes(len(args.clients))
@@ -182,6 +183,7 @@ def gateway_source(args):
         warmed.add(reply.worker_port)
     if warmed != set(settings.workers):
         raise RuntimeError("Warm-up missed a worker. Check for other traffic on this gateway.")
+    args.engine, args.model = settings.engine, settings.model
     args.workers = settings.workers
     args.routing = settings.routing
     args.gateway_concurrency = settings.concurrency
@@ -192,25 +194,30 @@ def gateway_source(args):
     print(f"{settings.policy.upper()}{aging} gateway on port {args.port} | "
           f"{settings.concurrency} active | {settings.queue_size} waiting | Q p95 in ms")
     if len(settings.workers) > 1:
-        print(f"Routing {settings.routing} | local worker ports {list(settings.workers)}")
+        print(f"Routing {settings.routing} | workers {list(settings.workers)}")
     return partial(ollama_request, gateway_port=args.port, settings=settings)
 
 
 def run(args, output):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     directory = output / f"{args.backend}_{stamp}"
-    print(f"{MODEL} | {args.backend} | {args.workload} | {args.requests} requests per level", flush=True)
+    print(f"{args.backend} | {args.workload} | {args.requests} requests per level", flush=True)
     if args.backend == "cpu":
         from ..backends.cpu import cpu_pool
         source = cpu_pool(min(args.slots, max(args.clients)))
     else:
-        print(f"Ollama server slots (user label): {args.slots or 'unknown'}. Server settings unchanged.")
+        print(f"Server slots (user label): {args.slots or 'unknown'}. Server settings unchanged.")
         # Exclude one warm-up from each sweep. Record the gateway's actual settings.
         if args.backend == "gateway":
             source = nullcontext(gateway_source(args))
+        elif args.backend == "vllm":
+            direct = partial(vllm.generate, worker=args.endpoint, model=args.model)
+            direct("Say hello.", 4)
+            source = nullcontext(partial(ollama_request, direct=direct))
         else:
             generate("Say hello.", 4)
             source = nullcontext(ollama_request)
+    print(f"Model {args.model}")
     with source as request:
         if not execute(args, request, directory):
             raise SystemExit("Some requests failed. See requests.csv for details.")
