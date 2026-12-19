@@ -38,6 +38,7 @@ class Request:
     kind: str
     label: int
     document: str = ""
+    budget_ms: int | None = None
 
     @property
     def limit(self):

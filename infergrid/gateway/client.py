@@ -18,6 +18,7 @@ class Settings:
     routing: str = "round-robin"
     engine: str = "ollama"
     model: str = MODEL
+    predictive: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,9 +34,9 @@ class GatewayResponse:
     prefix_tokens: int | None = None
 
 
-def generate_via_gateway(port, prompt, limit, on_text=None):
+def generate_via_gateway(port, prompt, limit, on_text=None, *, budget_ms=None):
     payload = generation_payload(prompt, limit)
-    with local_request(payload, gateway_port=port) as (response, start):
+    with local_request(payload, gateway_port=port, budget_ms=budget_ms) as (response, start):
         try:
             wait_ns = int(response.getheader("X-InferGrid-Queue-Ns", ""))
             concurrency = int(response.getheader("X-InferGrid-Concurrency", ""))
@@ -78,7 +79,8 @@ def generate_via_gateway(port, prompt, limit, on_text=None):
                 raise ValueError
         except ValueError as exc:
             raise RuntimeError("Invalid gateway headers. Check the InferGrid port.") from exc
-        settings = Settings(policy, concurrency, queue_size, aging_ms, workers, routing, engine, model)
+        predictive = response.getheader("X-InferGrid-Predictive", "0") == "1"
+        settings = Settings(policy, concurrency, queue_size, aging_ms, workers, routing, engine, model, predictive)
         return GatewayResponse(read_stream(response, start, on_text, timings=engine == "ollama"), wait_ns / 1e6, settings,
                                cost_ns / 1e6 if cost_ns is not None else None, worker, active,
                                work / 1e6 if work is not None else None,

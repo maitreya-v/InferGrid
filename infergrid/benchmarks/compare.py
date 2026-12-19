@@ -3,7 +3,7 @@
 from argparse import Namespace
 from datetime import datetime, timezone
 
-from ..gateway import POLICIES, DEFAULT_ROUTES
+from ..gateway import DEFAULT_POLICIES, DEFAULT_ROUTES
 from ..gateway.server import temporary_gateway
 from . import load
 from .report import STYLE, number, table, worker_table
@@ -34,6 +34,7 @@ def comparison_rows(results, *, baseline="fifo", scheduler=None):
             rows.append(dict(
                 clients=clients, policy=scheduler or policy, succeeded=total["succeeded"], requests=total["requests"],
                 tokens_per_s=rate, short_p95_ms=short,
+                goodput=total.get("goodput"), slo_pct=total.get("slo_pct"), rejected=total.get("rejected", 0),
                 predicted_prefix_tokens=total.get("mean_predicted_prefix_tokens"),
                 ttft_p95_ms=total.get("p95_ttft_ms"),
                 mean_cached_tokens=total.get("mean_cached_tokens"),
@@ -61,7 +62,8 @@ def display(row, baseline):
             number(row["short_p95_ms"]), delta("short_change_pct"),
             number(row["prefill_p95_ms"]), number(row["decode_p95_ms"]), number(row["queue_p95_ms"]),
             number(row["queue_max_ms"]), number(row["mean_cached_tokens"]),
-            number(row["predicted_prefix_tokens"]), number(row["ttft_p95_ms"])]
+            number(row["predicted_prefix_tokens"]), number(row["ttft_p95_ms"]),
+            number(row["goodput"]), number(row["slo_pct"]), str(row["rejected"])]
 
 
 def report(args, rows, folder, order, distribution, baseline):
@@ -69,10 +71,12 @@ def report(args, rows, folder, order, distribution, baseline):
     title = "Worker routing" if routing else "Scheduling policies"
     context = (f"{args.policy.upper()} scheduler · workers {', '.join(map(str, args.workers))} · "
                if routing else "")
-    if not routing or args.policy == "sjf-aging":
+    if args.slo_ms:
+        context += f"Completion budgets {args.slo_ms} ms · predictive {args.predictive} · "
+    if "sjf-aging" in order or args.policy == "sjf-aging":
         context += f"{args.aging_ms} ms aging · "
     headers = ["Clients", "Routing" if routing else "Policy", "OK", "Tok/s", "Δ rate", "Short p95", "Δ short",
-               "Prefill p95", "Decode p95", "Queue p95", "Queue max", "Cached", "Predicted", "TTFT p95"]
+               "Prefill p95", "Decode p95", "Queue p95", "Queue max", "Cached", "Predicted", "TTFT p95", "Good/s", "SLO %", "Rejected"]
     data = [display(r, baseline) for r in rows]
     widths = [max(8, len(h)) for h in headers]
     widths[1] = max(map(len, order))
@@ -106,7 +110,9 @@ a comparison with failed requests. Each policy ran once. Repeat in reverse order
 
 
 def run(args, output):
-    variants = (args.routes or DEFAULT_ROUTES) if args.workers else POLICIES
+    variants = (args.routes or DEFAULT_ROUTES) if args.workers else DEFAULT_POLICIES
+    if args.slo_ms and not args.workers:
+        variants = ("fifo", "edf")
     experiment = "routing" if args.workers else "policies"
     folder = output / datetime.now(timezone.utc).strftime(f"{experiment}_%Y%m%d-%H%M%S-%f")
     results = {}
@@ -120,12 +126,14 @@ def run(args, output):
     for index, variant in enumerate(order):
         policy = args.policy if args.workers else variant
         options = dict(workers=args.workers, routing=variant) if args.workers else {}
+        if args.predictive:
+            options["predictive"] = True
         if args.engine == "vllm":
             options.update(engine=args.engine, model=args.model)
             options.setdefault("workers", (8000,))
         with temporary_gateway(args.concurrency, args.queue_size, policy, args.aging_ms, **options) as port:
             config = Namespace(backend="gateway", workload=args.workload, requests=args.requests,
-                               seed=args.seed, clients=args.clients, slots=args.slots, port=port,
+                               seed=args.seed, slo_ms=args.slo_ms, clients=args.clients, slots=args.slots, port=port,
                                label_prefixes=prefixes[index * levels:(index + 1) * levels])
             request = load.gateway_source(config)
             if config.policy != policy:

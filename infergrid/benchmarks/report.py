@@ -145,6 +145,14 @@ latency at the 95th percentile. Compare it with output tokens per second as clie
     sections.append(table(["Clients", "OK %", "Req/s", "Tok/s", "p50", "p95", "p99", "TTFT p95", label],
                           [[s["clients"], *(number(s[k]) for k in fields)] for s in totals]))
     sections.append(f"<p>{description} A dash means unavailable. Small samples give rough tail estimates.</p>")
+    if config.get("slo_ms"):
+        sections.append("<h2>Completion deadlines</h2><p>Goodput counts successful requests that finished "
+                        "within budget per second. Rejections and errors count as misses. "
+                        f"Short, prefill and decode budgets in ms are {escape(str(config['slo_ms']))}. "
+                        f"Predictive admission is {'on' if config.get('predictive') else 'off'}.</p>")
+        sections.append(table(["Clients", "On time", "SLO %", "Goodput (req/s)", "Rejected"],
+                              [[s["clients"], s["met_slo"], number(s["slo_pct"]), number(s["goodput"]),
+                                s["rejected"]] for s in totals]))
     if distribution and len(config.get("workers", ())) > 1:
         sections.append(worker_table(distribution))
     sections.append('<h2>Request timelines</h2><p>Each row starts at dispatch. Read across to see when '

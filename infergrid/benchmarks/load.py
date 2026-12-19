@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import csv
+from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 from http.client import HTTPException
@@ -29,7 +30,7 @@ def ollama_request(job, *, gateway_port=None, settings=None, direct=None):
 
     reply = None
     if gateway_port:
-        reply = generate_via_gateway(gateway_port, job.prompt, job.limit, on_text)
+        reply = generate_via_gateway(gateway_port, job.prompt, job.limit, on_text, budget_ms=job.budget_ms)
         if settings is not None and reply.settings != settings:
             raise RuntimeError("Gateway settings changed during the benchmark")
         result = reply.observation
@@ -74,6 +75,9 @@ def run_level(request, jobs, clients):
     for job, start, end, result, error in calls:
         rows.append(dict(
             clients=clients, request=job.number, kind=job.kind, label=job.label,
+            budget_ms=job.budget_ms,
+            met_slo=(result is not None and end - start <= job.budget_ms * 1e6) if job.budget_ms else None,
+            rejected=error.startswith("RuntimeError: Gateway HTTP 429:"),
             limit=job.limit, success=result is not None, error=error,
             start_ms=(start - origin) / 1e6, end_ms=(end - origin) / 1e6,
             latency_ms=(end - start) / 1e6,
@@ -142,6 +146,9 @@ def sweep(args, request, directory):
     for level, clients in enumerate(args.clients):
         jobs = workload(args.requests, args.workload, args.seed, level,
                         prefixes=config["label_prefixes"])
+        if config.get("slo_ms"):
+            budgets = dict(zip(("short", "prefill", "decode"), args.slo_ms))
+            jobs = [replace(job, budget_ms=budgets.get(job.kind, args.slo_ms[0])) for job in jobs]
         rows = run_level(request, jobs, clients)
         if clients == 1:
             reference = baseline(rows)
@@ -149,6 +156,10 @@ def sweep(args, request, directory):
         records.extend(rows)
         summary.extend(stats)
         show(stats, args.backend == "gateway", args.workload == "mixed")
+        if config.get("slo_ms"):
+            total = stats[0]
+            print(f"  SLO {total['met_slo']}/{total['requests']} · goodput {total['goodput']:.2f} req/s"
+                  f" · rejected {total['rejected']}")
         errors = [r["error"] for r in rows if not r["success"]]
         if errors:
             print(f"  {len(errors)} failed. First error: {errors[0]}")
@@ -189,6 +200,7 @@ def gateway_source(args):
     args.routing = settings.routing
     args.gateway_concurrency = settings.concurrency
     args.gateway_queue_size = settings.queue_size
+    args.predictive = settings.predictive
     args.policy = settings.policy
     args.aging_ms = settings.aging_ms
     aging = f" ({settings.aging_ms} ms)" if settings.aging_ms else ""

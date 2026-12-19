@@ -3,6 +3,7 @@
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from heapq import heapify, heapreplace
 from threading import Event, Lock
 from time import perf_counter_ns
 
@@ -25,16 +26,21 @@ class QueueFull(Exception):
     """All inference slots and waiting positions are occupied."""
 
 
+class Infeasible(Exception):
+    """Estimated completion would miss the requested deadline."""
+
+
 @dataclass(eq=False)
 class _Ticket:
     queued_ns: int
     cost_ns: int
+    deadline_ns: int | None = None
     ready: Event = field(default_factory=Event)
     admitted_ns: int = 0
 
 
 class Scheduler:
-    def __init__(self, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS):
+    def __init__(self, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS, *, predictive=False):
         if concurrency < 1 or queue_size < 0:
             raise ValueError("Need positive concurrency and a nonnegative queue size")
         if policy not in POLICIES or aging_ms <= 0:
@@ -44,7 +50,9 @@ class Scheduler:
         self.concurrency = concurrency
         self.queue_size = queue_size
         self._lock = Lock()
-        self._active = 0
+        self.predictive = predictive
+        self._active = set()
+        self._infeasible = 0
         self._waiting = deque()
         self._rejected = 0
         self._expired = 0
@@ -53,18 +61,41 @@ class Scheduler:
         with self._lock:
             return dict(policy=self.policy, aging_ms=self.aging_ms,
                         concurrency=self.concurrency, queue_size=self.queue_size,
-                        active=self._active, waiting=len(self._waiting),
+                        active=len(self._active), predictive=self.predictive, infeasible=self._infeasible,
+                        waiting=len(self._waiting),
                         rejected=self._rejected, expired=self._expired)
 
-    def _acquire(self, timeout, cost_ns):
+    def _feasible(self, candidate, now):
+        if len(self._active) < self.concurrency:
+            return now + candidate.cost_ns <= candidate.deadline_ns
+        # Simulate non-preemptive handoffs across slots. A forecast uses only
+        # current demand. Future arrivals and rate changes can invalidate it.
+        free = [max(now, t.admitted_ns + t.cost_ns) for t in self._active]
+        heapify(free)
+        pending = [*self._waiting, candidate]
+        while True:
+            start = free[0]
+            job = min(pending, key=lambda t: self._score(t, start))
+            if job is candidate:
+                return start + job.cost_ns <= job.deadline_ns
+            heapreplace(free, start + job.cost_ns)
+            pending.remove(job)
+
+    def _acquire(self, timeout, cost_ns, budget_ms):
         with self._lock:
-            if self._active < self.concurrency:
-                self._active += 1
-                return 0
-            if len(self._waiting) >= self.queue_size:
+            busy = len(self._active) >= self.concurrency
+            if busy and len(self._waiting) >= self.queue_size:
                 self._rejected += 1
                 raise QueueFull
-            ticket = _Ticket(perf_counter_ns(), cost_ns)
+            now = perf_counter_ns() if busy or self.predictive or budget_ms else 0
+            ticket = _Ticket(now, cost_ns, now + budget_ms * 1_000_000 if budget_ms else None)
+            if self.predictive and budget_ms and not self._feasible(ticket, now):
+                self._infeasible += 1
+                raise Infeasible
+            if not busy:
+                ticket.admitted_ns = now
+                self._active.add(ticket)
+                return ticket
             self._waiting.append(ticket)
 
         if not ticket.ready.wait(timeout):
@@ -74,41 +105,40 @@ class Scheduler:
                     self._waiting.remove(ticket)
                     self._expired += 1
                     raise TimeoutError("Gateway queue wait expired")
-        return ticket.admitted_ns - ticket.queued_ns
-
-    def _next(self, now):
-        if self.policy == "fifo":
-            return self._waiting.popleft()
-
-        def score(ticket):
-            if self.aging_ms is None:
-                return ticket.cost_ns
-            # Multiply by the remaining fraction of the aging window. We can
-            # omit the common denominator and compare the products as integers.
-            remaining = self.aging_ms * 1_000_000 - (now - ticket.queued_ns)
-            return ticket.cost_ns * max(0, remaining)
-
-        # The queue is bounded. A stable scan handles changing priorities and
-        # preserves arrival order for equal costs and fully aged requests.
-        ticket = min(self._waiting, key=score)
-        self._waiting.remove(ticket)
         return ticket
 
-    def _release(self):
+    def _score(self, ticket, now):
+        if self.policy == "fifo":
+            return ticket.queued_ns
+        if self.policy == "edf":
+            return ticket.deadline_ns if ticket.deadline_ns is not None else float("inf")
+        if self.aging_ms is None:
+            return ticket.cost_ns
+        remaining = self.aging_ms * 1_000_000 - (now - ticket.queued_ns)
+        return ticket.cost_ns * max(0, remaining)
+
+    def _release(self, previous):
         with self._lock:
-            if self._waiting:
-                # Transfer ownership directly. A new arrival cannot steal this slot.
+            self._active.remove(previous)
+            while self._waiting:
                 now = perf_counter_ns()
-                ticket = self._next(now)
+                ticket = min(self._waiting, key=lambda t: self._score(t, now))
+                self._waiting.remove(ticket)
                 ticket.admitted_ns = now
+                if self.predictive and ticket.deadline_ns and now + ticket.cost_ns > ticket.deadline_ns:
+                    self._infeasible += 1
+                    ticket.ready.set()
+                    continue
+                self._active.add(ticket)
                 ticket.ready.set()
-            else:
-                self._active -= 1
+                break
 
     @contextmanager
-    def slot(self, timeout=60, *, cost_ns=0):
-        wait_ns = self._acquire(timeout, cost_ns)
+    def slot(self, timeout=60, *, cost_ns=0, budget_ms=None):
+        ticket = self._acquire(timeout, cost_ns, budget_ms)
+        if self.predictive and ticket.deadline_ns and ticket.admitted_ns + cost_ns > ticket.deadline_ns:
+            raise Infeasible
         try:
-            yield wait_ns
+            yield ticket.admitted_ns - ticket.queued_ns
         finally:
-            self._release()
+            self._release(ticket)

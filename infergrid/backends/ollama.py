@@ -69,14 +69,17 @@ def read_stream(lines, start, on_text=None, *, timings=True):
 
 
 @contextmanager
-def local_request(payload, *, gateway_port=None, worker_port=11434):
+def local_request(payload, *, gateway_port=None, worker_port=11434, budget_ms=None):
     body = json.dumps(payload)
     port = gateway_port or worker_port
     target = "Gateway" if gateway_port else "Ollama"
     client = HTTPConnection(*address(port), timeout=120)
     try:
         start = perf_counter_ns()
-        client.request("POST", "/api/generate", body, {"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if gateway_port and budget_ms is not None:
+            headers["X-InferGrid-Deadline-Ms"] = str(budget_ms)
+        client.request("POST", "/api/generate", body, headers)
         with client.getresponse() as response:
             if response.status != 200:
                 detail = response.read(1024).decode(errors="replace")

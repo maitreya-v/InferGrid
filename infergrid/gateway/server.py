@@ -11,7 +11,7 @@ from ..backends.ollama import MODEL, generation_payload, local_request
 from . import DEFAULT_AGING_MS, DEFAULT_WORKERS
 from .chat import ChatStream, parse_chat
 from .routing import Router
-from .scheduler import QueueFull, Scheduler, estimate_cost_ns
+from .scheduler import Infeasible, QueueFull, Scheduler, estimate_cost_ns
 
 MAX_BODY = 64 * 1024
 
@@ -43,6 +43,8 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if status in (429, 503):
+            self.send_header("Retry-After", "1")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -67,6 +69,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(size)
             if len(body) != size:
                 raise ValueError("Incomplete body")
+            budgets = self.headers.get_all("X-InferGrid-Deadline-Ms", [])
+            budget = int(budgets[0]) if budgets else None
+            if budgets and (len(budgets) != 1 or not 1 <= budget <= 600_000):
+                raise ValueError("Provide a single completion budget between 1 and 600000 ms")
             self.chat = None
             if self.path == "/v1/chat/completions":
                 model = getattr(self.server, "model", MODEL)
@@ -80,10 +86,12 @@ class Handler(BaseHTTPRequestHandler):
         scheduler = self.server.scheduler
         cost_ns = estimate_cost_ns(payload["prompt"], payload["options"]["num_predict"])
         try:
-            with scheduler.slot(cost_ns=cost_ns) as wait_ns:
+            with scheduler.slot(cost_ns=cost_ns, budget_ms=budget) as wait_ns:
                 with self.server.router.reserve(cost_ns, prompt=payload["prompt"],
                                                 output_limit=payload["options"]["num_predict"]) as assignment:
                     self.forward(payload, wait_ns, cost_ns, assignment)
+        except Infeasible:
+            self.reply(429, {"error": "Predicted deadline miss"})
         except QueueFull:
             self.reply(429, {"error": "Gateway queue full"})
         except TimeoutError:
@@ -115,6 +123,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("X-InferGrid-Static-Before-Ns", str(assignment.static_ns_before))
                 scheduler = self.server.scheduler
                 self.send_header("X-InferGrid-Concurrency", str(scheduler.concurrency))
+                self.send_header("X-InferGrid-Predictive", str(int(scheduler.predictive)))
                 self.send_header("X-InferGrid-Queue-Size", str(scheduler.queue_size))
                 self.send_header("X-InferGrid-Policy", scheduler.policy)
                 self.send_header("X-InferGrid-Cost-Ns", str(cost_ns))
@@ -143,12 +152,12 @@ class Gateway(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
-                 *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL):
+                 *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL, predictive=False):
         self.engine, self.model = engine, vllm.model_name(model)
         self.router = Router(workers, routing)
         if port in self.router.ports:
             raise ValueError("The gateway and its workers need different ports")
-        self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms)
+        self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms, predictive=predictive)
         super().__init__((bind, port), Handler)
         if self.server_port in self.router.ports:
             self.server_close()
@@ -169,9 +178,9 @@ def temporary_gateway(concurrency, queue_size, policy, aging_ms, **routing_optio
 
 
 def serve(port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
-          *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL):
+          *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama", model=MODEL, predictive=False):
     with Gateway(port, concurrency, queue_size, policy, aging_ms, workers=workers, routing=routing,
-                 bind=bind, engine=engine, model=model) as gateway:
+                 bind=bind, engine=engine, model=model, predictive=predictive) as gateway:
         print(f"{policy.upper()} gateway at http://{bind}:{port} | {concurrency} active | "
               f"{queue_size} waiting | {engine} {model} | {routing} on {list(workers)}", flush=True)
         try:

@@ -59,6 +59,11 @@ def summarize(rows, reference):
                      wall_ms=wall_ms, output_tokens=outputs,
                      requests_per_s=len(ok) * 1000 / wall_ms if wall_ms else None,
                      tokens_per_s=outputs * 1000 / wall_ms if wall_ms else None)
+        constrained = all(r.get("budget_ms") for r in group)
+        met = sum(bool(r.get("met_slo")) for r in group) if constrained else None
+        stats.update(met_slo=met, goodput=met * 1000 / wall_ms if constrained and wall_ms else None,
+                     slo_pct=100 * met / len(group) if constrained else None,
+                     rejected=sum(bool(r.get("rejected")) for r in group))
         cached = [r["cached_tokens"] for r in ok if r.get("cached_tokens") is not None]
         stats["mean_cached_tokens"] = sum(cached) / len(ok) if ok and len(cached) == len(ok) else None
         predicted = [r["predicted_prefix_tokens"] for r in ok if r.get("predicted_prefix_tokens") is not None]

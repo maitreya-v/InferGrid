@@ -64,6 +64,7 @@ def parse_args(argv=None):
         cmd.add_argument("--engine", choices=["ollama", "vllm"], default="ollama")
         cmd.add_argument("--workers", type=endpoint, nargs="+", metavar="HOST:PORT",
                          help="distinct worker host:port addresses or local ports")
+        cmd.add_argument("--predictive", action="store_true", help="reject predicted completion deadline misses")
         cmd.add_argument("--policy", choices=POLICIES, help="fixed scheduling policy for serving or routing (default FIFO)")
         cmd.add_argument("--concurrency", type=int, default=4, help="active generation limit (default 4)")
         cmd.add_argument("--queue-size", type=int, default=64, help="waiting capacity (default 64)")
@@ -74,6 +75,8 @@ def parse_args(argv=None):
                          help="max outstanding requests at each level (default 1 2 4 8 10)")
         cmd.add_argument("--requests", type=int, default=20 if cmd is benchmark else 100,
                          help="requests per level (default %(default)s)")
+        cmd.add_argument("--slo-ms", nargs=3, type=int, metavar=("SHORT", "PREFILL", "DECODE"),
+                         help="completion latency targets in ms (uniform uses SHORT)")
         cmd.add_argument("--seed", type=int, default=42)
         cmd.add_argument("--slots", type=int, help="Ollama parallelism label only, or CPU pool size")
 
@@ -128,6 +131,10 @@ def parse_args(argv=None):
     if len(set(args.clients)) != len(args.clients):
         cmd.error("use distinct client counts")
     args.clients.sort()
+    if args.slo_ms and not all(1 <= n <= 600_000 for n in args.slo_ms):
+        cmd.error("completion budgets must be 1 to 600000 ms")
+    if cmd is compare and (args.predictive or args.policy == "edf") and not args.slo_ms:
+        cmd.error("supply three completion targets with --slo-ms")
     if args.backend == "cpu" and args.slots is None:
         args.slots = 2
     if args.slots is not None and args.slots < 1:
@@ -171,7 +178,8 @@ def main(argv=None):
         elif args.command == "serve":
             from .gateway.server import serve
             serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms,
-                  workers=args.workers, routing=args.routing, bind=args.bind, engine=args.engine, model=args.model)
+                  workers=args.workers, routing=args.routing, bind=args.bind, engine=args.engine, model=args.model,
+                  predictive=args.predictive)
         elif args.command == "compare":
             from .benchmarks.compare import run
             run(args, output / "comparisons")

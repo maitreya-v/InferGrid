@@ -64,3 +64,18 @@ Open the printed `index.html` under `results/comparisons/`. The same table is sa
 2. Look for a negative **Δ short** and a steady or positive **Δ rate** versus FIFO. These compare short-request p95 and overall output tokens per second, respectively.
 3. Check **Prefill p95** and **Decode p95**. These are end-to-end latencies for long prompts and long outputs, respectively. **Queue max** shows the longest wait among successful requests.
 4. Check whether the same tradeoff appears in the reverse run. With 20 samples per long-request class, a single slow request can affect the tail substantially.
+
+## Completion targets and predictive admission
+
+```sh
+python3 -m infergrid compare --concurrency 2 --clients 6 --requests 100 --slo-ms 800 1800 2600
+python3 -m infergrid serve --policy edf --predictive --concurrency 2
+```
+
+With targets, scheduling comparisons use FIFO and earliest deadline first (EDF). The three budgets in milliseconds apply to short, prefill-heavy and decode-heavy requests respectively. Uniform requests use the short budget. Shared documents use the prefill budget. Set the same options on `benchmark --backend gateway` to test a persistent server. Direct engine benchmarks use the targets for reporting only.
+
+For API clients, send the optional `X-InferGrid-Deadline-Ms` header with a relative **completion** budget of 1 to 600000 ms. EDF runs the earliest absolute deadline next and preserves arrival order on ties. Unbudgeted requests run after budgeted ones. Running generations cannot be interrupted.
+
+With `--predictive`, the gateway forecasts when a candidate would finish from active slot estimates, queue order and predicted generation cost. It returns HTTP 429 with retry guidance when the request appears infeasible at arrival or slot handoff. The estimate uses the original Qwen cost model, so validate it for your hardware before enabling it. The gateway measures from admission processing. The client includes the network round trip in its deadline check.
+
+Goodput is successful requests completed on time divided by total elapsed seconds. The compliance denominator includes every attempted request, including errors and rejections. A sweep with any failed requests saves the reports and exits nonzero. This is a closed-loop test. Fast rejections can change the offered rate, so compare rejected counts and compliance alongside goodput.
