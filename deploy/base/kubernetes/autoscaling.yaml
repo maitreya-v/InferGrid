@@ -7,19 +7,23 @@ metadata:
 spec:
   scaleTargetRef:
     name: workers
-  minReplicaCount: 1
+  minReplicaCount: 2
   maxReplicaCount: 4
-  pollingInterval: 15
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
         scaleDown:
-          stabilizationWindowSeconds: 300
+          stabilizationWindowSeconds: 45
   triggers:
     - type: prometheus
       metricType: AverageValue
       metadata:
         serverAddress: http://prometheus.infergrid.svc:9090
-        query: sum(max_over_time(infergrid_pending_work_seconds{job="infergrid"}[1m]))
-        threshold: "0.5"
+        # One slot per pod. Count recent load shed between scrapes as demand too.
+        query: >-
+          sum(max_over_time(infergrid_active{job="infergrid"}[30s]))
+          + sum(max_over_time(infergrid_waiting{job="infergrid"}[30s]))
+          + (sum(increase(infergrid_limited_total{job="infergrid"}[30s])) or vector(0))
+          + (sum(increase(infergrid_rejected_total{job="infergrid"}[30s])) or vector(0))
+        threshold: "1"
         ignoreNullValues: "false"

@@ -87,3 +87,11 @@ Set `X-InferGrid-Tenant` to a trusted label of up to 64 letters, digits, periods
 Send a unique random 32-digit lowercase hexadecimal `X-InferGrid-Request-Id` with either streaming endpoint. To stop it, POST `{}` to `/api/cancel` with JSON content type, the same ID and the same tenant. The gateway returns 200 for accepted cancellation, 404 for an unknown or finished request, and 409 for duplicate live IDs on generation. Use the same gateway process for both calls.
 
 Queued cancellations are checked every 50 ms. The gateway interrupts the upstream socket once connected. Before headers the original request returns 409. A partially sent stream closes without a successful terminal event. The backend may take longer to reclaim its compute. Each output write finishes before reading another event, with a 15 second socket timeout for stalled clients. Metrics include `infergrid_cancelled_total` and `infergrid_rate_limited_total`.
+
+## Capacity and overload controls
+
+Use `--worker-slots N` with one model pool to cap each ready worker at N active generations. This setting also caps gateway admission at N times the ready worker count, up to `--concurrency`. It never reconfigures the backend. Match the value to the actual Ollama parallelism. With health polling enabled, the gateway rechecks worker availability after upstream failures before handing off the released slot. Retries remain limited to failures before the response starts.
+
+Set `--max-queue-ms N` (1–60000) to decline calls that waited too long with HTTP 429. If the caller supplies a shorter completion budget, that shorter budget bounds the wait. The cutoff applies both during waiting and on handoff. It never stops an admitted generation. Omit the flag to retain the original 60-second queue timeout and HTTP 503. Observe `infergrid_capacity` and `infergrid_limited_total` in Prometheus or the Grafana dashboard. The original concurrency metric is the configured ceiling.
+
+`--cpu-threads 2` sets the Ollama generation thread count at dispatch. Use `--cpu-threads 'worker-a:11434=2,worker-b:11434=1'` for unequal static CPU limits. The map must cover every configured worker. Leave this setting unset for automatic threading. The gateway rejects client-supplied thread counts. The thread setting is independent of the container CPU limit.

@@ -28,6 +28,19 @@ def gateway_port(value):
     return port
 
 
+def thread_counts(value):
+    if "=" not in value:
+        return int(value)
+    result = {}
+    for part in value.split(","):
+        name, _, count = part.partition("=")
+        worker = endpoint(name)
+        if worker in result:
+            raise ValueError("Duplicate worker")
+        result[worker] = int(count)
+    return result
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(prog="python3 -m infergrid", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -49,6 +62,10 @@ def parse_args(argv=None):
                         help="poll a headless Service for ready IPv4 workers")
     server.add_argument("--health-interval", type=int, default=5, help="seconds between probes (0 disables)")
     server.add_argument("--prefill-worker", type=endpoint, help="dedicated vLLM NIXL producer host:port")
+    server.add_argument("--worker-slots", type=int, help="maximum active calls per ready replica")
+    server.add_argument("--max-queue-ms", type=int, help="shed waiting requests with HTTP 429 after this limit")
+    server.add_argument("--cpu-threads", type=thread_counts, metavar="N|WORKER=N,...",
+                        help="Ollama generation threads per worker")
     server.add_argument("--tenant-rps", type=int, default=0, help="requests per tenant per second (0 disables)")
     server.add_argument("--pool", type=parse_pool, action="append", default=[], metavar="MODEL=WORKER,WORKER",
                         help="additional model with dedicated workers (repeatable)")
@@ -218,6 +235,7 @@ def main(argv=None):
             from .gateway.server import serve
             serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms,
                   workers=args.workers, routing=args.routing, bind=args.bind, engine=args.engine, model=args.model,
+                  worker_slots=args.worker_slots, max_queue_ms=args.max_queue_ms, cpu_threads=args.cpu_threads,
                   pools=args.pool, tenant_rps=args.tenant_rps, prefill_worker=args.prefill_worker,
                   predictive=args.predictive, discover=args.discover, health_interval=args.health_interval)
         elif args.command == "compare":

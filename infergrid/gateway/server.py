@@ -17,7 +17,7 @@ from .controls import Cancelled, Controls, Duplicate, identity
 from .pools import Pools
 from .routing import NoWorker
 from .telemetry import Telemetry
-from .scheduler import Infeasible, QueueFull, Scheduler, estimate_cost_ns
+from .scheduler import Infeasible, QueueFull, Scheduler, WaitLimit, estimate_cost_ns
 
 MAX_BODY = 64 * 1024
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -84,6 +84,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200 if count else 503, {"ready_workers": count})
         elif self.path == "/health":
             self.reply(200, {**self.server.scheduler.snapshot(), **pools.snapshot(),
+                             "cpu_threads": getattr(self.server, "cpu_threads", None),
+                             "worker_slots": self.server.router.worker_slots,
                              "prefill_worker": getattr(self.server, "prefill_worker", None),
                              "engine": getattr(self.server, "engine", "ollama"),
                              "model": getattr(self.server, "model", MODEL)})
@@ -148,6 +150,8 @@ class Handler(BaseHTTPRequestHandler):
         scheduler = self.server.scheduler
         cost_ns = estimate_cost_ns(payload["prompt"], payload["options"]["num_predict"])
         try:
+            if not self.router.ports:
+                raise NoWorker
             with (controls or Controls()).register((tenant, rid)) as self.cancel:
                 with scheduler.slot(cost_ns=cost_ns, budget_ms=budget, tenant=tenant,
                                     cancel=self.cancel) as wait_ns:
@@ -162,6 +166,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(503, {"error": "No ready inference worker"})
         except Infeasible:
             self.reply(429, {"error": "Predicted deadline miss"})
+        except WaitLimit:
+            self.reply(429, {"error": "Queue wait budget exhausted"})
         except QueueFull:
             self.reply(429, {"error": "Gateway queue full"})
         except TimeoutError:
@@ -185,6 +191,14 @@ class Handler(BaseHTTPRequestHandler):
                         source = vllm.request(payload, assignment.port, model, cancel=self.cancel,
                                               prefill_worker=getattr(self.server, "prefill_worker", None))
                     else:
+                        threads = getattr(self.server, "cpu_threads", None)
+                        if threads:
+                            # Operator setting only. Never take runner options from a client.
+                            count = threads.get(assignment.port) if isinstance(threads, dict) else threads
+                            if count:
+                                payload["options"]["num_thread"] = count
+                            else:
+                                payload["options"].pop("num_thread", None)
                         source = local_request(payload, worker_port=assignment.port, cancel=self.cancel)
                     with source as (upstream, _):
                         if self.cancel:
@@ -200,7 +214,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise Cancelled from exc
                     transient = isinstance(exc, (Unavailable, ConnectionRefusedError, ConnectionResetError,
                                                   HTTPException, TimeoutError))
-                    if not started and transient and not attempt and len(router.ports) > 1:
+                    # Refresh before releasing this scheduler slot. An interrupted
+                    # stream must never be replayed, even if another worker is free.
+                    if transient or isinstance(exc, RuntimeError):
+                        for monitor in getattr(getattr(self.server, "pools", None), "monitors", ()):
+                            if monitor.router is router:
+                                monitor.refresh()
+                    if not started and transient and not attempt and any(
+                            p != assignment.port for p in router.ports):
                         excluded.add(assignment.port)
                         continue
                     if self.metrics:
@@ -268,7 +289,7 @@ class Gateway(ThreadingHTTPServer):
     def __init__(self, port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
                  *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama",
                  model=MODEL, predictive=False, discover=None, health_interval=0, tenant_rps=0,
-                 pools=(), prefill_worker=None):
+                 pools=(), prefill_worker=None, worker_slots=None, max_queue_ms=None, cpu_threads=None):
         self.engine, self.model = engine, vllm.model_name(model)
         self.pools = Pools(engine, model, workers, routing, pools, health_interval, discover)
         self.prefill_worker = prefill_worker
@@ -282,7 +303,21 @@ class Gateway(ThreadingHTTPServer):
         self.controls = Controls(tenant_rps)
         if port in self.pools.ports:
             raise ValueError("The gateway and its workers need different ports")
-        self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms, predictive=predictive)
+        self.scheduler = Scheduler(concurrency, queue_size, policy, aging_ms, predictive=predictive,
+                                   max_queue_ms=max_queue_ms)
+        if worker_slots is not None:
+            if worker_slots < 1 or pools:
+                raise ValueError("Worker slots require a positive limit and a single pool")
+            self.router.worker_slots = worker_slots
+            self.router.on_resize = self.scheduler.resize
+            self.scheduler.resize(len(self.router.ports) * worker_slots)
+        if cpu_threads is not None:
+            counts = cpu_threads.values() if isinstance(cpu_threads, dict) else [cpu_threads]
+            if engine != "ollama" or not all(1 <= n <= 256 for n in counts):
+                raise ValueError("Use 1 to 256 CPU threads with Ollama")
+            if isinstance(cpu_threads, dict) and (discover or set(cpu_threads) != set(self.pools.ports)):
+                raise ValueError("Specify thread counts for all static workers or one shared value")
+        self.cpu_threads = cpu_threads
         super().__init__((bind, port), Handler)
         if self.server_port in self.pools.ports:
             self.server_close()
@@ -308,11 +343,13 @@ def temporary_gateway(concurrency, queue_size, policy, aging_ms, **routing_optio
 
 def serve(port, concurrency, queue_size, policy="fifo", aging_ms=DEFAULT_AGING_MS,
           *, workers=DEFAULT_WORKERS, routing="round-robin", bind="127.0.0.1", engine="ollama",
-          model=MODEL, predictive=False, discover=None, health_interval=0, tenant_rps=0, pools=(), prefill_worker=None):
+          model=MODEL, predictive=False, discover=None, health_interval=0, tenant_rps=0, pools=(),
+          prefill_worker=None, worker_slots=None, max_queue_ms=None, cpu_threads=None):
     with Gateway(port, concurrency, queue_size, policy, aging_ms, workers=workers, routing=routing,
                  bind=bind, engine=engine, model=model, predictive=predictive,
                  discover=discover, health_interval=health_interval, tenant_rps=tenant_rps, pools=pools,
-                 prefill_worker=prefill_worker) as gateway:
+                 prefill_worker=prefill_worker, worker_slots=worker_slots, max_queue_ms=max_queue_ms,
+                 cpu_threads=cpu_threads) as gateway:
         print(f"{policy.upper()} gateway at http://{bind}:{port} | {concurrency} active | "
               f"{queue_size} waiting | {engine} {model} | {routing} on {list(workers)}", flush=True)
         try:

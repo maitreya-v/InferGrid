@@ -148,7 +148,7 @@ def services():
 
     yield "gateway", [sys.executable, "-u", "-m", "infergrid", "serve", "--port", str(GATEWAY),
                       "--workers", *map(str, WORKERS), "--policy", "edf", "--routing", "adaptive",
-                      "--health-interval", "3"], {}
+                      "--health-interval", "3", "--worker-slots", "2"], {}
     prom = install("prometheus")
     yield "prometheus", [str(prom / "prometheus"), f"--web.listen-address={HOST}:9090",
                          f"--config.file={STATE}/prometheus.yml", f"--storage.tsdb.path={STATE}/tsdb",

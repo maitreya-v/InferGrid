@@ -25,7 +25,8 @@ spec:
           image: infergrid:local
           imagePullPolicy: IfNotPresent
           args: [serve, --bind, 0.0.0.0, --discover, "workers:11434", --health-interval, "3",
-                 --routing, adaptive, --policy, edf, --concurrency, "4"]
+                 --routing, adaptive, --policy, edf, --concurrency, "4",
+                 --worker-slots, "1", --cpu-threads, "1", --max-queue-ms, "1200"]
           ports:
             - {name: http, containerPort: 8080}
           securityContext:

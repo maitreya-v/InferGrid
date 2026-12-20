@@ -92,7 +92,11 @@ The [NVIDIA overlay](../deploy/nvidia/kustomization.yaml) uses vLLM and a Huggin
 
 Install [KEDA](https://keda.sh/docs/latest/deploy/) on the cluster first. Enable the optional resource with `kubectl apply -f deploy/base/kubernetes/autoscaling.yaml`. Inspect `kubectl -n infergrid get scaledobject,hpa`.
 
-The Prometheus trigger looks at the peak estimated queued work over one minute. It targets 0.5 seconds of queued work per replica, with a range of one to four workers and a five-minute scale-down stabilization window. This is an experimental threshold. It uses the original Qwen time estimates and excludes work already dispatched to inference engines. Model startup, delayed scrapes and the fixed global concurrency cap can limit the benefit of adding replicas. Test on sustained traffic and compare goodput, time to first text and rejections against fixed capacity.
+The CPU profile has one generation slot per worker and two to four replicas. The gateway caps active calls at the smaller of four and the current ready-worker count. With two replicas, extra requests wait in the gateway. Newly discovered capacity wakes queued requests. On scale-in, active calls retain their reservations until release. A pod termination can still interrupt a live stream.
+
+The [KEDA trigger](../deploy/base/kubernetes/autoscaling.yaml) adds the last 30 seconds’ peak active and waiting counts to increases in queue-limit and queue-full rejections. One unit of demand targets one replica. This is an intentionally aggressive signal for a small demo. Peak counts at different times may overlap and a rejected call is not necessarily still waiting. Recent rejections help detect bursts between scrapes. The HPA uses a 45-second scale-down stabilization window. Scale-down also depends on scrape and controller timing. The [Prometheus fixture](../scripts/scaling_rules.py) checks the input signal against simulated idle, queue, rejection and recovery intervals.
+
+The CPU gateway limits queue waits to 1,200 ms and asks Ollama for one generation thread per pod. Compose assigns two threads to worker A and one to B, matching their respective CPU limits. Each has one slot, and the Compose queue limit is 2,500 ms. Rebuild the gateway and recreate workers when changing these settings. The [earlier measurements](../examples/traffic/) used the original settings.
 
 ## Operational scope
 
@@ -106,7 +110,7 @@ From the repository root, run `sh scripts/docker_demo.sh`. It builds a separate 
 
 Install Docker, kubectl, kind, Helm and Python 3.10+ on a development machine. Run `sh scripts/cluster_test.sh`. The script creates a new kind cluster with a temporary kubeconfig, builds and loads the image, installs KEDA 2.21.0 and deploys the CPU stack. It needs network access to download images, the chart and Qwen weights. Allow space for four worker pods and keep local port 38080 free.
 
-The test verifies that two workers are initially visible, sends sustained traffic for two minutes and checks for four desired replicas and four discovered workers. It saves a sampled gateway timeline under `results/clusters/` and checks generation after scaling. A load replay with HTTP or stream errors still returns a nonzero exit code, even if scaling succeeded. It deletes only its own temporary cluster on exit. The test covers scale-out. It does not wait through the five-minute scale-down stabilization window.
+The test verifies that two workers are initially visible, sends sustained traffic for two minutes and checks for four desired replicas and four discovered workers. It saves a sampled gateway timeline under `results/clusters/` and checks generation after scaling. A load replay with HTTP or stream errors still returns a nonzero exit code, even if scaling succeeded. It deletes only its own temporary cluster on exit. After the replay drains, it waits for two desired replicas, checks that the gateway sees two workers and two slots, and verifies another generation. The initial warm-up, scale-out and scale-in each require an available cluster. Use a separate idle development machine when comparing performance.
 
 ## Experimental split serving
 
@@ -119,3 +123,15 @@ Render with `kubectl kustomize deploy/disaggregated`. To test on an isolated GPU
 3. Only the consumer's text and usage reach the client. The gateway retains no KV tensors or cross-request transfer handles. With health checks enabled, missing producer capacity removes consumers from readiness.
 
 This experiment supports one model and one producer. It tests per-request KV handoff. Persistent cross-request distributed cache eviction, high availability for the producer, and automatic GPU provisioning remain outside its scope. The HTTP contract is covered with test doubles. Hardware transfer requires a separate live test.
+
+
+## Verify a GPU deployment
+
+Run one profile at a time on a dedicated test cluster with the matching overlay already deployed. Supply its explicit kubectl context. The checks open a temporary loopback port-forward and send four real prompts. They create no cluster resources and never request new GPUs.
+
+```sh
+python3 -m scripts.gpu_test --context "$GPU_CONTEXT" --mode replicas
+python3 -m scripts.gpu_test --context "$GPU_CONTEXT" --mode split
+```
+
+For replicas, both ready GPU workers must complete requests. For split serving, the test requires one producer and one consumer. It reads [NIXL metrics](https://docs.vllm.ai/en/v0.35.0/features/nixl_connector_usage/) before and after generation through the Kubernetes pod proxy. The consumer must report increases in successful transfers and transferred bytes, with no increase in failures. Reading pod metrics requires access to the pod proxy. Run without other traffic because those metrics are cumulative across clients. Results are written to `results/gpu/`. A manifest validation or a test with mocked counters does not verify GPU hardware.

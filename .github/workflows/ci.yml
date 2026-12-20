@@ -1,0 +1,84 @@
+name: InferGrid checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      cluster:
+        description: Run an isolated CPU deployment and KEDA stress test
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.10", "3.13", "3.15"]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -B -m unittest discover -s tests
+      - run: python -m infergrid serve --help
+
+  manifests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          for script in scripts/*.sh deploy/base/bootstrap.sh; do sh -n "$script"; done
+          node --check infergrid/web/app.js
+          docker compose config --quiet
+          sh scripts/docker_demo.sh config >/dev/null
+          for profile in base nvidia disaggregated; do
+            kubectl kustomize "deploy/$profile" > "$RUNNER_TEMP/$profile.yaml"
+          done
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check scale-out and return-to-idle signals
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python scripts/scaling_rules.py > "$RUNNER_TEMP/scaling.yml"
+          docker run --rm --entrypoint /bin/promtool -v "$RUNNER_TEMP/scaling.yml:/tmp/scaling.yml:ro" prom/prometheus:v3.17.0 test rules /tmp/scaling.yml
+      - run: |
+          docker build -t infergrid:ci .
+          docker run --rm infergrid:ci serve --help
+          docker run --rm --entrypoint python infergrid:ci -c 'from infergrid.gateway.server import WEB, ASSETS; assert all((WEB/name).is_file() for name, _ in ASSETS.values())'
+
+  cluster:
+    needs: [test, manifests]
+    if: github.event_name == 'workflow_dispatch' && inputs.cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install kind for this job
+        run: |
+          curl --fail --location --silent --show-error https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/kind"
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/kind" | sha256sum --check -
+          chmod +x "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Deploy, stress, verify scaling and remove temporary kind cluster
+        run: sh scripts/cluster_test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cluster-measurements
+          path: |
+            results/clusters
+            results/replays
+          if-no-files-found: warn

@@ -11,6 +11,7 @@ def sample(state, elapsed):
     workers = state["workers"]
     return dict(seconds=round(elapsed, 1), ready=len(workers), active=state["active"],
                 waiting=state["waiting"], pending_work_seconds=state["pending_work_seconds"],
+                capacity=state.get("capacity"), limited=state.get("limited"),
                 rejected=state["rejected"], expired=state["expired"],
                 assigned=sum(w["assigned"] for w in workers))
 

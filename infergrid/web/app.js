@@ -24,7 +24,7 @@ async function poll() {
     text("status", online ? "Live" : "No workers");
     text("route", state.policy.toUpperCase() + " queue  ·  " + state.routing + " routing");
     text("engine", state.engine);
-    text("active", state.active + " / " + state.concurrency);
+    text("active", state.active + " / " + state.capacity);
     text("queue", state.waiting);
     text("ready", state.workers.length);
     const names = state.models;

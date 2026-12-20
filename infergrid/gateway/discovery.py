@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPException
 import json
 import socket
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 from ..backends.endpoints import address, endpoint
 
@@ -37,10 +37,16 @@ class Monitor:
         self.interval, self.service = interval, service
         self.static = router.ports
         self.dependency = dependency
+        self.probe_lock = Lock()
         self.stop = Event()
         self.thread = Thread(target=self.run, daemon=True, name="worker-health")
 
     def refresh(self):
+        # Prevent an earlier background probe from undoing a failure-triggered refresh.
+        with self.probe_lock:
+            self._probe()
+
+    def _probe(self):
         try:
             candidates = resolve(self.service) if self.service else self.static
         except OSError:

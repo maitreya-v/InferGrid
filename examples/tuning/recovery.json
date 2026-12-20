@@ -1,0 +1,26 @@
+[
+  {
+    "queued_completed": 12,
+    "removal_poll_ms": 56,
+    "rediscovery_poll_ms": 162,
+    "recovered_workers": 2,
+    "active": 0,
+    "waiting": 0
+  },
+  {
+    "queued_completed": 12,
+    "removal_poll_ms": 0,
+    "rediscovery_poll_ms": 224,
+    "recovered_workers": 2,
+    "active": 0,
+    "waiting": 0
+  },
+  {
+    "queued_completed": 12,
+    "removal_poll_ms": 56,
+    "rediscovery_poll_ms": 213,
+    "recovered_workers": 2,
+    "active": 0,
+    "waiting": 0
+  }
+]

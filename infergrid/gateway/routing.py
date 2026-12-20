@@ -59,6 +59,8 @@ class Router:
             raise ValueError("Unknown routing policy")
         self.policy = policy
         self._workers = {port: _Worker(port) for port in self.ports}
+        self.worker_slots = None
+        self.on_resize = None
         self._cursor = 0
         self._lock = Lock()
 
@@ -68,6 +70,8 @@ class Router:
             self.ports = tuple(ports)
             self._workers = {p: self._workers.get(p) or _Worker(p) for p in self.ports}
             self._cursor %= max(1, len(self.ports))
+            if self.on_resize:
+                self.on_resize(len(self.ports) * self.worker_slots)
 
     def snapshot(self):
         with self._lock:
@@ -91,6 +95,8 @@ class Router:
         size = len(self.ports)
         order = [(self._cursor + i) % size for i in range(size)]
         order = [i for i in order if self.ports[i] not in exclude]
+        if self.worker_slots:
+            order = [i for i in order if self._workers[self.ports[i]].active < self.worker_slots]
         if not order:
             raise NoWorker
         index = order[0]

@@ -41,10 +41,10 @@ class Telemetry:
             lines.extend([f"# HELP infergrid_{name} {help_text}", f"# TYPE infergrid_{name} {kind}"])
 
         state = scheduler.snapshot()
-        for key in ("waiting", "active", "concurrency", "queue_size", "pending_work_seconds"):
+        for key in ("waiting", "active", "concurrency", "capacity", "queue_size", "pending_work_seconds"):
             describe(key, "gauge", "Gateway " + key.replace("_", " ") + ".")
             lines.append(f"infergrid_{key} {state[key]}")
-        for key in ("rejected", "expired", "infeasible"):
+        for key in ("rejected", "expired", "infeasible", "limited"):
             describe(key + "_total", "counter", "Scheduler requests " + key + ".")
             lines.append(f"infergrid_{key}_total {state[key]}")
         workers = router.snapshot()["workers"]

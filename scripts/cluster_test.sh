@@ -14,6 +14,10 @@ forward=
 watcher=
 load=
 cleanup() {
+    code=$?
+    if [ "$created" = yes ] && [ "$code" -ne 0 ]; then
+        kubectl -n infergrid get pods,hpa,scaledobject || true
+    fi
     if [ -n "$load" ]; then kill "$load" 2>/dev/null || true; fi
     if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null || true; fi
     if [ -n "$forward" ]; then kill "$forward" 2>/dev/null || true; fi
@@ -42,15 +46,16 @@ target, deadline = int(sys.argv[1]), time.monotonic() + int(sys.argv[2])
 while time.monotonic() < deadline:
     try:
         with urllib.request.urlopen("http://127.0.0.1:38080/health", timeout=3) as r:
-            workers = json.load(r)["workers"]
+            state = json.load(r)
+            workers = state["workers"]
         print("Ready workers", [w["port"] for w in workers], flush=True)
-        if len(workers) >= target:
+        if len(workers) == target and state["capacity"] == target:
             break
     except OSError:
         pass
     time.sleep(5)
 else:
-    sys.exit("Gateway did not discover enough workers")
+    sys.exit(f"Gateway did not converge to {target} workers and slots")
 PY
 }
 sleep 2
@@ -77,8 +82,13 @@ wait "$load" || status=$?
 load=
 kg get hpa
 python3 -m infergrid observe --port 38080 --backend gateway "Say hello again."
-kg get pods
-echo "Verified KEDA scale-out, worker discovery and a post-load request."
+echo "Waiting for KEDA to return to two replicas."
+kg wait --for=jsonpath='{.spec.replicas}'=2 deployment/workers --timeout=300s
+kg rollout status deployment/workers --timeout=180s
+wait_for_workers 2 120
+python3 -m infergrid observe --port 38080 --backend gateway "Say hello after scaling down."
+kg get pods,hpa
+echo "Verified KEDA scale-out, scale-in, worker discovery and post-load generation."
 if [ "$status" -ne 0 ]; then
     echo "The load generator reported failed requests. Inspect the replay CSV." >&2
 fi

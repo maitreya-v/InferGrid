@@ -324,6 +324,15 @@
             "type": "prometheus",
             "uid": "infergrid-prom"
           }
+        },
+        {
+          "expr": "infergrid_capacity{job=\"infergrid\"}",
+          "refId": "D",
+          "legendFormat": "Ready slots",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
         }
       ]
     },
@@ -506,6 +515,15 @@
           "expr": "sum(rate(infergrid_errors_total{job=\"infergrid\"}[1m]))",
           "refId": "E",
           "legendFormat": "Error",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "infergrid-prom"
+          }
+        },
+        {
+          "expr": "sum(rate(infergrid_limited_total{job=\"infergrid\"}[1m]))",
+          "refId": "F",
+          "legendFormat": "Queue wait limit",
           "datasource": {
             "type": "prometheus",
             "uid": "infergrid-prom"

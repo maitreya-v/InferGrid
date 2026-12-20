@@ -103,3 +103,5 @@ def run(args, root):
         raise RuntimeError(f"{stats['completed']} of {stats['sent']} sent calls completed, "
                            f"{stats['errors']} errors including {stats['http_503']} HTTP 503s, "
                            f"{stats['client_drops']} unsent arrivals")
+
+    return stats

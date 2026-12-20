@@ -28,9 +28,21 @@ The [gateway guide](docs/gateway.md#multiple-models-and-tenant-controls) covers 
 
 ## What happened under load?
 
-In a [local Kubernetes test](examples/traffic/#kubernetes-scale-out), KEDA increased the worker count from two to four. The two new replicas completed nine requests. A 24-call client limit and a 60-second queue timeout exposed separate bottlenecks. The gateway completed 22 of 55 calls sent during deliberate overload.
+The [paired CPU experiments](examples/tuning/) compare 352 scheduled requests across 12 trials. Bounding queue time reduced latency for successful calls while rejecting part of each burst. The native demo keeps automatic threading and two slots per healthy worker.
+
+In an earlier [local Kubernetes test](examples/traffic/#kubernetes-scale-out), KEDA increased the worker count from two to four. The two new replicas completed nine requests. A 24-call client limit and a 60-second queue timeout exposed separate bottlenecks. The gateway completed 22 of 55 calls sent during deliberate overload.
 
 ![Gateway worker count and queue depth during the local scale-out test](examples/traffic/scaling.png)
+
+## Verification
+
+```sh
+python3 -B -m unittest discover -s tests
+python3 -m scripts.failure_test
+python3 -m scripts.evaluate --queue-only
+```
+
+The failure test starts two isolated Ollama processes and kills one while it is streaming. It needs the local Qwen model. The evaluation expects two existing workers on ports 11434 and 11435. The [CI workflow](.github/workflows/ci.yml) runs offline tests, deployment configuration checks, Prometheus rule fixtures and a Docker build on pushes and pull requests. A manual run can deploy to a disposable cluster and test scaling.
 
 ## What can we test?
 
