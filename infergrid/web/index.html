@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InferGrid · Playground</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><nav><svg width="31" height="31" viewBox="0 0 32 32" aria-hidden="true"><path fill="#6ee5b5" d="M1 1h13v13H1zm17 0h13v13H18zM1 18h13v13H1z"/><path fill="white" d="M18 24.5 24.5 18 31 24.5 24.5 31z"/></svg><b>InferGrid</b><span>Playground</span><a href="/metrics">Metrics ↗</a><strong id="status" role="status">Connecting</strong></nav></header>
+<main>
+<div class="title"><div><small>INFERENCE GATEWAY</small><h1>Request playground</h1></div><span id="route"></span></div>
+<div class="grid">
+<section>
+<form id="composer">
+<div class="row"><h2><label for="prompt">Prompt</label></h2><select aria-label="Sample prompts" id="sample"><option value="">Load example</option><option>Explain inference</option><option>Write code</option><option>Summarize</option></select></div>
+<textarea id="prompt" required maxlength="12000" rows="5">Explain how an inference gateway chooses a worker. Use a short example.</textarea>
+<div class="controls"><label>Model<select id="model" required></select></label>
+<label>Token limit<input type="number" min="1" max="1024" value="96" id="limit" required></label>
+<label>Requests<select id="count"><option>1</option><option>2</option><option>4</option></select></label></div>
+<div class="row"><span id="hint">⌘ / Ctrl + Enter to run</span><button id="stop" type="button" hidden>Cancel all</button><button id="run" disabled>Run prompt →</button></div>
+</form>
+<div class="answer"><div class="row"><h2>Response</h2><span id="detail">Awaiting input</span></div>
+<pre id="output" tabindex="0">Run a prompt to see the response stream here.</pre>
+<div class="stats"><div>First text<b id="first">—</b></div><div>Total time<b id="total">—</b></div><div>Output tokens<b id="tokens">—</b></div></div></div>
+</section>
+<aside>
+<section><div class="row"><h2>Worker activity</h2><small id="engine"></small></div>
+<div class="stats"><div>Active<b id="active">—</b></div><div>Queued<b id="queue">—</b></div><div>Workers<b id="ready">—</b></div></div>
+<div id="workers"></div></section>
+<section><div class="row"><h2>Request trace</h2><button type="button" id="clear">Clear</button></div>
+<p>Select a request to inspect its response.</p><div id="traces"></div>
+<div class="legend"><span>Queue</span><span>First text after queue</span><span>Generation</span></div>
+</section>
+</aside></div>
+<footer>Measurements come from this gateway. Request history stays in this tab.</footer>
+</main></body></html>

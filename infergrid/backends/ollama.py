@@ -69,7 +69,7 @@ def read_stream(lines, start, on_text=None, *, timings=True):
 
 
 @contextmanager
-def local_request(payload, *, gateway_port=None, worker_port=11434, budget_ms=None):
+def local_request(payload, *, gateway_port=None, worker_port=11434, budget_ms=None, cancel=None):
     body = json.dumps(payload)
     port = gateway_port or worker_port
     target = "Gateway" if gateway_port else "Ollama"
@@ -80,6 +80,8 @@ def local_request(payload, *, gateway_port=None, worker_port=11434, budget_ms=No
         if gateway_port and budget_ms is not None:
             headers["X-InferGrid-Deadline-Ms"] = str(budget_ms)
         client.request("POST", "/api/generate", body, headers)
+        if cancel:
+            cancel.attach(client.sock)
         with client.getresponse() as response:
             if response.status != 200:
                 detail = response.read(1024).decode(errors="replace")

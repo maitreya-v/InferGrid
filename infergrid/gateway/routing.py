@@ -8,8 +8,8 @@ from time import perf_counter_ns
 
 from ..backends.endpoints import endpoint
 from . import DEFAULT_WORKERS, ROUTING_POLICIES
-from .prefix import PrefixIndex, blocks
-from .scheduler import PREFILL_NS
+from .prefix import PrefillHistory, PrefixIndex, blocks
+from .scheduler import DEFAULT_DECODE_NS, PREFILL_NS
 from .progress import DecodeHistory, StreamProgress
 
 
@@ -19,6 +19,7 @@ class _Worker:
     active: int = 0
     work_ns: int = 0
     assigned: int = 0
+    prefill: PrefillHistory = field(default_factory=PrefillHistory)
     prefixes: PrefixIndex = field(default_factory=PrefixIndex)
     history: DecodeHistory = field(default_factory=DecodeHistory)
     streams: set[StreamProgress] = field(default_factory=set)
@@ -74,16 +75,19 @@ class Router:
             for w in self._workers.values():
                 state = dict(port=w.port, active=w.active, outstanding_ms=w.load_ns() / 1e6,
                              assigned=w.assigned)
-                if self.policy in ("adaptive", "prefix"):
+                if self.policy in ("adaptive", "prefix", "calibrated"):
                     state.update(static_ms=w.work_ns / 1e6,
                                  remaining_tokens=sum(s.remaining_tokens() for s in w.streams),
                                  decode_ms_per_token=w.history.ns_per_token / 1e6,
                                  tokens_per_chunk=w.history.tokens_per_chunk,
                                  samples=w.history.samples)
+                if self.policy == "calibrated":
+                    state.update(prefill_ms_per_token=w.prefill.ns_per_token / 1e6,
+                                 prefill_samples=w.prefill.samples, prefix_confidence=w.prefill.confidence)
                 workers.append(state)
             return dict(routing=self.policy, workers=workers)
 
-    def _select(self, keys, exclude):
+    def _select(self, keys, exclude, tokens, limit):
         size = len(self.ports)
         order = [(self._cursor + i) % size for i in range(size)]
         order = [i for i in order if self.ports[i] not in exclude]
@@ -96,6 +100,9 @@ class Router:
                 worker = self._workers[self.ports[i]]
                 if self.policy == "least-connections":
                     return worker.active
+                if self.policy == "calibrated":
+                    prefill = worker.prefill.estimate(tokens, worker.prefixes.tokens(keys))
+                    return worker.load_ns() + prefill + limit * worker.history.ns_per_token
                 # Incoming decode and full prefill estimates are common to all
                 # candidates. Subtract only the estimated redundant prefill.
                 return worker.load_ns() - worker.prefixes.tokens(keys) * PREFILL_NS
@@ -119,10 +126,13 @@ class Router:
         with self._lock:
             worker = self._workers.get(assignment.port)
             if worker and stream in worker.streams:
-                if (assignment.keys and not stream.done and event.get("done") is True
+                if (not stream.done and event.get("done") is True
                         and "error" not in event and type(event.get("eval_count")) is int
                         and event["eval_count"] > 0):
-                    worker.prefixes.remember(assignment.keys)
+                    if self.policy == "calibrated":
+                        worker.prefill.learn(event, assignment.prefix_tokens)
+                    if assignment.keys:
+                        worker.prefixes.remember(assignment.keys)
                 stream.observe(event, now, worker.history)
 
     @contextmanager
@@ -130,15 +140,19 @@ class Router:
         if cost_ns < 0:
             raise ValueError("Estimated cost must be nonnegative")
         stream = None
-        if self.policy in ("adaptive", "prefix"):
+        if self.policy in ("adaptive", "prefix", "calibrated"):
             if type(output_limit) is not int or not 1 <= output_limit <= 1024:
                 raise ValueError("Adaptive routing needs a valid output limit")
             stream = StreamProgress(cost_ns, output_limit)
-        keys = blocks(prompt) if self.policy == "prefix" else ()
+        tokens = (len(prompt) + 3) // 4
+        keys = blocks(prompt) if self.policy in ("prefix", "calibrated") else ()
         with self._lock:
-            worker = self._select(keys, exclude)
+            worker = self._select(keys, exclude, tokens, output_limit)
             reused = worker.prefixes.tokens(keys)
-            if reused:
+            if self.policy == "calibrated":
+                # StreamProgress replaces the baseline decode term with the live rate.
+                stream.cost_ns = worker.prefill.estimate(tokens, reused) + output_limit * DEFAULT_DECODE_NS
+            elif reused:
                 stream.cost_ns = max(0, cost_ns - reused * PREFILL_NS)
             assignment = Assignment(worker.port, worker.active, worker.load_ns(), worker.work_ns,
                                     stream, reused, keys, self.ports)

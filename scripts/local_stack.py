@@ -229,6 +229,7 @@ def status():
         print(f"Stack is starting or unhealthy. Check logs under {STATE}")
         return False
     print(f"Ready · 2 Ollama workers · http://{HOST}:{GATEWAY}/health")
+    print(f"Playground http://{HOST}:{GATEWAY}/")
     print(f"Grafana http://{HOST}:3000/d/infergrid")
     print(f"Prometheus http://{HOST}:9090")
     return True

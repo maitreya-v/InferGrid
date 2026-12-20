@@ -1,6 +1,6 @@
 # vLLM and streaming chat
 
-InferGrid speaks HTTP to a separate inference engine. Its Python package requires no model-serving dependencies. Use a single model and engine per gateway. A worker can be a local port, a DNS name with a port, or an IPv4 address with a port. Use only trusted networks. The gateway has no authentication or TLS and listens on loopback by default.
+InferGrid speaks HTTP to a separate inference engine. Its Python package requires no model-serving dependencies. Use one engine per gateway. Configure additional models with [dedicated pools](gateway.md#multiple-models-and-tenant-controls). A worker can be a local port, a DNS name with a port, or an IPv4 address with a port. Use only trusted networks. The gateway has no authentication or TLS and listens on loopback by default.
 
 ## Run an Apple Silicon worker
 

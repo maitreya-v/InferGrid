@@ -5,6 +5,8 @@ from hashlib import blake2b
 from secrets import token_bytes
 from time import monotonic
 
+from .scheduler import PREFILL_NS
+
 _KEY = token_bytes(16)
 BLOCK_CHARS = 64
 
@@ -40,3 +42,31 @@ class PrefixIndex:
             if self.entries.get(keys[i - 1], 0) > now:
                 return i * BLOCK_CHARS // 4
         return 0
+
+
+class PrefillHistory:
+    """Estimate prefill on a worker and discount hits that failed to materialize."""
+
+    def __init__(self):
+        self.ns_per_token = float(PREFILL_NS)
+        self.confidence = 1.0
+        self.samples = 0
+
+    def learn(self, event, predicted):
+        total = event.get("prompt_eval_count")
+        cached = event.get("prompt_eval_cached_count")
+        duration = event.get("prompt_eval_duration")
+        if not (type(total) is int and type(cached) is int and 0 <= cached <= total < 2**31):
+            return
+        if predicted:
+            hit = min(1.0, cached / predicted)
+            self.confidence += .25 * (hit - self.confidence)
+        fresh = total - cached
+        # Tiny prefills are dominated by fixed costs. Limit the impact of stalls.
+        if fresh >= 32 and type(duration) is int and 0 < duration < 2**63:
+            sample = max(self.ns_per_token / 4, min(self.ns_per_token * 4, duration / fresh))
+            self.ns_per_token += .25 * (sample - self.ns_per_token)
+            self.samples += 1
+
+    def estimate(self, tokens, reused):
+        return round(max(0, tokens - self.confidence * reused) * self.ns_per_token)

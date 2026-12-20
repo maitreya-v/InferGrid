@@ -4,6 +4,34 @@ InferGrid is a streaming inference gateway and benchmark suite for Ollama and vL
 
 See the [vLLM and streaming chat guide](docs/vllm.md) for OpenAI-compatible streaming, model selection and remote workers.
 
+[Watch the measured traffic replay](examples/traffic/demo.mp4) · [Review the results and raw CSVs](examples/traffic/) · [Deploy the gateway](docs/deployment.md)
+
+## Request flow
+
+```mermaid
+flowchart TD
+    A[Playground or API client] --> B[Model selection and tenant limits]
+    B --> C[Bounded queue]
+    C -->|No capacity| D[HTTP 429]
+    C -->|Admitted| E[Worker selection]
+    E --> F[Worker A]
+    E --> G[Worker B]
+    F --> H[Stream to client]
+    G --> H
+    C -. Queue metrics .-> I[Prometheus]
+    E -. Worker metrics .-> I
+    I --> J[Grafana]
+    I --> K[KEDA on Kubernetes]
+```
+
+The [gateway guide](docs/gateway.md#multiple-models-and-tenant-controls) covers dedicated model pools, cancellation and fair queueing. The [GPU experiment](docs/deployment.md#experimental-split-serving) separates prefill and decode.
+
+## What happened under load?
+
+In a [local Kubernetes test](examples/traffic/#kubernetes-scale-out), KEDA increased the worker count from two to four. The two new replicas completed nine requests. A 24-call client limit and a 60-second queue timeout exposed separate bottlenecks. The gateway completed 22 of 55 calls sent during deliberate overload.
+
+![Gateway worker count and queue depth during the local scale-out test](examples/traffic/scaling.png)
+
 ## What can we test?
 
 | Question | Experiment |
@@ -24,6 +52,8 @@ python3 scripts/local_stack.py start
 python3 -m infergrid observe --backend gateway --port 18080 "Explain token generation in one sentence."
 python3 scripts/local_stack.py status
 ```
+
+Open the [playground](http://127.0.0.1:18080/) to stream one, two or four copies of a prompt, inspect each request's worker and timeline, or cancel outstanding work. The last 20 traces stay in the current tab. To generate independent arrivals, run `python3 -m infergrid replay --port 18080 --requests 40 --burst 8 --rate 4`.
 
 Open [Grafana](http://127.0.0.1:3000/d/infergrid) to watch requests. Run `python3 scripts/local_stack.py stop` to release the ports.
 

@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 import json
 import re
 from time import perf_counter_ns
+from uuid import uuid4
 
 from .endpoints import Unavailable, address
 from .ollama import generation_payload, read_stream
@@ -63,15 +64,52 @@ def events(lines):
     raise RuntimeError("vLLM stream ended before [DONE]")
 
 
+def prefill(body, worker, headers, cancel):
+    """Ask a trusted NIXL producer for a one-request transfer descriptor."""
+    host, port = address(worker)
+    client = HTTPConnection(host, port, timeout=120)
+    probe = dict(body, stream=False, max_tokens=1,
+                 kv_transfer_params=dict(do_remote_decode=True, do_remote_prefill=False,
+                                         remote_engine_id=None, remote_block_ids=None,
+                                         remote_host=None, remote_port=None))
+    probe.pop("stream_options")
+    try:
+        client.request("POST", "/v1/chat/completions", json.dumps(probe), headers)
+        if cancel:
+            cancel.attach(client.sock)
+        with client.getresponse() as response:
+            if response.status != 200:
+                raise RuntimeError(f"Prefill HTTP {response.status}")
+            result = json.loads(response.read(2**20))
+        transfer = result.get("kv_transfer_params") if isinstance(result, dict) else None
+        if (not isinstance(transfer, dict) or not transfer.get("remote_engine_id")
+                or not isinstance(transfer.get("remote_block_ids"), list)
+                or not transfer["remote_block_ids"] or type(transfer.get("remote_port")) is not int
+                or not 1 <= transfer["remote_port"] <= 65535):
+            raise RuntimeError("Prefill did not supply a usable KV transfer descriptor")
+        # Only the configured producer may be contacted. Never accept client routing metadata.
+        return dict(transfer, remote_host=host, do_remote_prefill=True, do_remote_decode=False)
+    finally:
+        client.close()
+
+
 @contextmanager
-def request(payload, worker, model):
+def request(payload, worker, model, *, cancel=None, prefill_worker=None):
     body = dict(model=model_name(model), messages=[dict(role="user", content=payload["prompt"])],
                 stream=True, stream_options=dict(include_usage=True), temperature=0,
                 max_tokens=payload["options"]["num_predict"])
+    start = perf_counter_ns()
+    headers = {"Content-Type": "application/json"}
+    if prefill_worker is not None:
+        headers["X-Request-Id"] = uuid4().hex
+        body["kv_transfer_params"] = prefill(body, prefill_worker, headers, cancel)
+        if cancel:
+            cancel.check()
     client = HTTPConnection(*address(worker), timeout=120)
     try:
-        start = perf_counter_ns()
-        client.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
+        client.request("POST", "/v1/chat/completions", json.dumps(body), headers)
+        if cancel:
+            cancel.attach(client.sock)
         with client.getresponse() as response:
             if response.status != 200:
                 error = Unavailable if response.status in (502, 503, 504) else RuntimeError

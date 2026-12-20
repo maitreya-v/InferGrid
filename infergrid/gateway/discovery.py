@@ -32,10 +32,11 @@ def available(worker, engine, model):
 
 
 class Monitor:
-    def __init__(self, router, engine, model, interval, service=None):
+    def __init__(self, router, engine, model, interval, service=None, dependency=None):
         self.router, self.engine, self.model = router, engine, model
         self.interval, self.service = interval, service
         self.static = router.ports
+        self.dependency = dependency
         self.stop = Event()
         self.thread = Thread(target=self.run, daemon=True, name="worker-health")
 
@@ -45,6 +46,8 @@ class Monitor:
         except OSError:
             # A transient lookup failure needn't take responding workers offline.
             candidates = self.router.ports
+        if self.dependency and not available(self.dependency, self.engine, self.model):
+            candidates = ()
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = pool.map(lambda w: available(w, self.engine, self.model), candidates)
             self.router.reconcile([w for w, ok in zip(candidates, results) if ok])

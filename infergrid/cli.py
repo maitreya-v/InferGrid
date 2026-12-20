@@ -10,6 +10,7 @@ from .backends.endpoints import endpoint
 from .backends.ollama import MODEL, generate
 from .benchmarks import experiments, load
 from .benchmarks.workloads import PROMPT
+from .gateway.pools import parse_pool
 from .gateway import DEFAULT_AGING_MS, DEFAULT_PORT, DEFAULT_WORKERS, POLICIES, ROUTING_POLICIES
 
 
@@ -47,8 +48,19 @@ def parse_args(argv=None):
     server.add_argument("--discover", type=endpoint, metavar="DNS:PORT",
                         help="poll a headless Service for ready IPv4 workers")
     server.add_argument("--health-interval", type=int, default=5, help="seconds between probes (0 disables)")
+    server.add_argument("--prefill-worker", type=endpoint, help="dedicated vLLM NIXL producer host:port")
+    server.add_argument("--tenant-rps", type=int, default=0, help="requests per tenant per second (0 disables)")
+    server.add_argument("--pool", type=parse_pool, action="append", default=[], metavar="MODEL=WORKER,WORKER",
+                        help="additional model with dedicated workers (repeatable)")
     server.add_argument("--routing", choices=ROUTING_POLICIES, default="round-robin")
 
+    replay = commands.add_parser("replay", help="send a seeded open-loop burst workload")
+    replay.add_argument("--port", type=gateway_port, default=DEFAULT_PORT)
+    replay.add_argument("--rate", type=float, default=4, help="average offered requests per second")
+    replay.add_argument("--burst", type=int, default=4, help="simultaneous arrivals per burst")
+    replay.add_argument("--requests", type=int, default=40)
+    replay.add_argument("--inflight", type=int, default=48, help="client limit, beyond which arrivals are dropped")
+    replay.add_argument("--seed", type=int, default=42)
     benchmark = commands.add_parser("benchmark", help="measure latency and throughput under load")
     benchmark.add_argument("--backend", choices=["ollama", "vllm", "gateway", "cpu"], default="ollama")
     benchmark.add_argument("--dynamic-workers", action="store_true",
@@ -64,7 +76,7 @@ def parse_args(argv=None):
         cmd.add_argument("--endpoint", type=endpoint, help="direct vLLM host:port or port (default 8000)")
     observe.add_argument("--backend", choices=["ollama", "vllm", "gateway"], default="ollama")
     for cmd in (observe, benchmark, server, compare):
-        cmd.add_argument("--model", type=vllm.model_name, help="served model name for vLLM")
+        cmd.add_argument("--model", type=vllm.model_name, help="served model name for the gateway or vLLM")
     for cmd in (server, compare):
         cmd.add_argument("--engine", choices=["ollama", "vllm"], default="ollama")
         cmd.add_argument("--workers", type=endpoint, nargs="+", metavar="HOST:PORT",
@@ -86,11 +98,16 @@ def parse_args(argv=None):
         cmd.add_argument("--slots", type=int, help="Ollama parallelism label only, or CPU pool size")
 
     args = parser.parse_args(argv)
+    if args.command == "replay":
+        if not (1 <= args.requests <= 100000 and 1 <= args.burst <= args.requests
+                and .1 <= args.rate <= 10000 and 1 <= args.inflight <= 256):
+            replay.error("Use 1–100000 requests, burst up to requests, rate 0.1–10000 and inflight 1–256")
+        return args
     if hasattr(args, "model"):
         engine = getattr(args, "engine", None) or getattr(args, "backend", None)
-        if engine != "vllm" and (args.model or getattr(args, "endpoint", None)):
+        if engine != "vllm" and ((args.model and args.command != "serve") or getattr(args, "endpoint", None)):
             parser.error("--model and --endpoint are for vLLM")
-        args.model = (args.model or vllm.MODEL) if engine == "vllm" else MODEL
+        args.model = (args.model or vllm.MODEL) if engine == "vllm" else (args.model or MODEL)
         if hasattr(args, "endpoint") and engine == "vllm":
             args.endpoint = args.endpoint or 8000
     if args.command == "compare" and args.routes is not None:
@@ -201,10 +218,14 @@ def main(argv=None):
             from .gateway.server import serve
             serve(args.port, args.concurrency, args.queue_size, args.policy, args.aging_ms,
                   workers=args.workers, routing=args.routing, bind=args.bind, engine=args.engine, model=args.model,
+                  pools=args.pool, tenant_rps=args.tenant_rps, prefill_worker=args.prefill_worker,
                   predictive=args.predictive, discover=args.discover, health_interval=args.health_interval)
         elif args.command == "compare":
             from .benchmarks.compare import run
             run(args, output / "comparisons")
+        elif args.command == "replay":
+            from .benchmarks.replay import run
+            run(args, output / "replays")
         elif args.command == "benchmark":
             load.run(args, output / "benchmarks")
     except (OSError, HTTPException, RuntimeError, ValueError, BrokenBarrierError) as error:

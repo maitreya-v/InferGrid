@@ -5,7 +5,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from heapq import heapify, heapreplace
 from threading import Event, Lock
-from time import perf_counter_ns
+from time import monotonic, perf_counter_ns
+
+from .controls import Cancelled
 
 from . import DEFAULT_AGING_MS, POLICIES
 
@@ -35,6 +37,7 @@ class _Ticket:
     queued_ns: int
     cost_ns: int
     deadline_ns: int | None = None
+    tenant: str = "default"
     ready: Event = field(default_factory=Event)
     admitted_ns: int = 0
 
@@ -45,6 +48,9 @@ class Scheduler:
             raise ValueError("Need positive concurrency and a nonnegative queue size")
         if policy not in POLICIES or aging_ms <= 0:
             raise ValueError("Unknown policy or nonpositive aging interval")
+        if predictive and policy == "fair":
+            raise ValueError("Fair scheduling cannot predict future tenant order")
+        self._rotation = deque()
         self.policy = policy
         self.aging_ms = aging_ms if policy == "sjf-aging" else None
         self.concurrency = concurrency
@@ -82,14 +88,14 @@ class Scheduler:
             heapreplace(free, start + job.cost_ns)
             pending.remove(job)
 
-    def _acquire(self, timeout, cost_ns, budget_ms):
+    def _acquire(self, timeout, cost_ns, budget_ms, tenant, cancel):
         with self._lock:
             busy = len(self._active) >= self.concurrency
             if busy and len(self._waiting) >= self.queue_size:
                 self._rejected += 1
                 raise QueueFull
             now = perf_counter_ns() if busy or self.predictive or budget_ms else 0
-            ticket = _Ticket(now, cost_ns, now + budget_ms * 1_000_000 if budget_ms else None)
+            ticket = _Ticket(now, cost_ns, now + budget_ms * 1_000_000 if budget_ms else None, tenant)
             if self.predictive and budget_ms and not self._feasible(ticket, now):
                 self._infeasible += 1
                 raise Infeasible
@@ -98,17 +104,37 @@ class Scheduler:
                 self._active.add(ticket)
                 return ticket
             self._waiting.append(ticket)
+            if self.policy == "fair" and tenant not in self._rotation:
+                self._rotation.append(tenant)
 
-        if not ticket.ready.wait(timeout):
+        deadline = monotonic() + timeout
+        while not ticket.ready.is_set():
+            remaining = deadline - monotonic()
+            stopped = cancel and cancel.event.is_set()
+            if not stopped and remaining > 0:
+                ticket.ready.wait(min(.05, remaining) if cancel else remaining)
+                continue
             with self._lock:
-                # Release may have handed us a slot just as the timeout fired.
-                if not ticket.ready.is_set():
-                    self._waiting.remove(ticket)
-                    self._expired += 1
-                    raise TimeoutError("Gateway queue wait expired")
+                if ticket.ready.is_set():
+                    break
+                self._remove(ticket)
+                if stopped:
+                    raise Cancelled
+                self._expired += 1
+                raise TimeoutError("Gateway queue wait expired")
         return ticket
 
+    def _remove(self, ticket, served=False):
+        self._waiting.remove(ticket)
+        if self.policy == "fair":
+            if not any(t.tenant == ticket.tenant for t in self._waiting):
+                self._rotation.remove(ticket.tenant)
+            elif served:
+                self._rotation.rotate(-1)
+
     def _score(self, ticket, now):
+        if self.policy == "fair":
+            return ticket.tenant != self._rotation[0]
         if self.policy == "fifo":
             return ticket.queued_ns
         if self.policy == "edf":
@@ -124,7 +150,7 @@ class Scheduler:
             while self._waiting:
                 now = perf_counter_ns()
                 ticket = min(self._waiting, key=lambda t: self._score(t, now))
-                self._waiting.remove(ticket)
+                self._remove(ticket, served=True)
                 ticket.admitted_ns = now
                 if self.predictive and ticket.deadline_ns and now + ticket.cost_ns > ticket.deadline_ns:
                     self._infeasible += 1
@@ -135,11 +161,13 @@ class Scheduler:
                 break
 
     @contextmanager
-    def slot(self, timeout=60, *, cost_ns=0, budget_ms=None):
-        ticket = self._acquire(timeout, cost_ns, budget_ms)
+    def slot(self, timeout=60, *, cost_ns=0, budget_ms=None, tenant="default", cancel=None):
+        ticket = self._acquire(timeout, cost_ns, budget_ms, tenant, cancel)
         if self.predictive and ticket.deadline_ns and ticket.admitted_ns + cost_ns > ticket.deadline_ns:
             raise Infeasible
         try:
+            if cancel:
+                cancel.check()
             yield ticket.admitted_ns - ticket.queued_ns
         finally:
             self._release(ticket)

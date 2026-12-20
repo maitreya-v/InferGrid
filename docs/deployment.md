@@ -97,3 +97,25 @@ The Prometheus trigger looks at the peak estimated queued work over one minute. 
 ## Operational scope
 
 The manifests use ClusterIP services, no external ingress, and an anonymous read-only Grafana viewer. Keep these services in a trusted development environment. They lack application authentication, TLS, durable telemetry storage, multi-gateway coordination and graceful draining during pod termination. Use local port forwarding for inspection. Load shedding and deadlines are documented in the [scheduling guide](scheduling.md).
+
+## Side-by-side Docker demo
+
+From the repository root, run `sh scripts/docker_demo.sh`. It builds a separate Compose project named `infergrid-demo` with its own volumes and image tag, waits for readiness, validates the dashboard, and benchmarks the two CPU workers. The [playground](http://127.0.0.1:28080/), [Grafana](http://127.0.0.1:23000/d/infergrid) and [Prometheus](http://127.0.0.1:29090/) use separate host ports. The default Compose ports remain unchanged. Let one benchmark finish before starting another. Use `sh scripts/docker_demo.sh check` to retest or `sh scripts/docker_demo.sh stop` to remove the containers while retaining model volumes.
+
+## Disposable scale-out test
+
+Install Docker, kubectl, kind, Helm and Python 3.10+ on a development machine. Run `sh scripts/cluster_test.sh`. The script creates a new kind cluster with a temporary kubeconfig, builds and loads the image, installs KEDA 2.21.0 and deploys the CPU stack. It needs network access to download images, the chart and Qwen weights. Allow space for four worker pods and keep local port 38080 free.
+
+The test verifies that two workers are initially visible, sends sustained traffic for two minutes and checks for four desired replicas and four discovered workers. It saves a sampled gateway timeline under `results/clusters/` and checks generation after scaling. A load replay with HTTP or stream errors still returns a nonzero exit code, even if scaling succeeded. It deletes only its own temporary cluster on exit. The test covers scale-out. It does not wait through the five-minute scale-down stabilization window.
+
+## Experimental split serving
+
+The [split overlay](../deploy/disaggregated/kustomization.yaml) assigns one NVIDIA GPU to a single prefill producer and one to a decode consumer. It uses vLLM 0.35.0 and the [NIXL pull protocol](https://docs.vllm.ai/en/v0.35.0/features/nixl_connector_usage/). Keep the worker network private. Provision compatible NIXL and UCX transports with direct pod connectivity, including the side channels on ports 5600 and 5601. Model weights and cache layouts must agree. GPU infrastructure can incur charges.
+
+Render with `kubectl kustomize deploy/disaggregated`. To test on an isolated GPU cluster with the gateway image already available, use the Kubernetes steps above with `deploy/disaggregated` as the overlay. Wait for both producer and workers deployments, then port-forward the gateway and run a streaming observation. Check producer and consumer logs for a successful block transfer before drawing conclusions about GPU performance.
+
+1. The gateway receives a prompt and picks a decode worker. It sends a one-token, nonstreaming prefill request to its configured producer.
+2. The gateway passes the producer's transfer descriptor and original token budget to the consumer. The consumer reads KV blocks directly from the producer. Incomplete descriptors fail the request.
+3. Only the consumer's text and usage reach the client. The gateway retains no KV tensors or cross-request transfer handles. With health checks enabled, missing producer capacity removes consumers from readiness.
+
+This experiment supports one model and one producer. It tests per-request KV handoff. Persistent cross-request distributed cache eviction, high availability for the producer, and automatic GPU provisioning remain outside its scope. The HTTP contract is covered with test doubles. Hardware transfer requires a separate live test.

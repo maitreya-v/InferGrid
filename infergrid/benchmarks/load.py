@@ -207,7 +207,18 @@ def gateway_source(args):
             raise RuntimeError("Gateway settings changed during warm-up")
         warmed.add(reply.worker_port)
     if not dynamic and warmed != set(settings.workers):
-        raise RuntimeError("Warm-up missed a worker. Check for other traffic on this gateway.")
+        # A calibrated router can favor one fast idle worker. Give the other
+        # workers a chance to receive warm-up traffic before starting the clock.
+        count = min(len(settings.workers), settings.concurrency, 32)
+        with ThreadPoolExecutor(count) as pool:
+            jobs = [pool.submit(generate_via_gateway, args.port, "Say hello.", 4) for _ in range(count)]
+            for job in jobs:
+                reply = job.result()
+                if reply.settings != settings:
+                    raise RuntimeError("Gateway settings changed during warm-up")
+                warmed.add(reply.worker_port)
+        if warmed != set(settings.workers):
+            raise RuntimeError("Warm-up missed a worker. Check routing and concurrent traffic.")
     args.engine, args.model = settings.engine, settings.model
     args.workers = settings.workers
     args.routing = settings.routing

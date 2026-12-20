@@ -54,7 +54,7 @@ def generate_via_gateway(port, prompt, limit, on_text=None, *, budget_ms=None):
             if (routing not in ROUTING_POLICIES or worker not in workers
                     or len(workers) != len(set(workers)) or engine not in ("ollama", "vllm")):
                 raise ValueError
-            prefix = int(response.getheader("X-InferGrid-Prefix-Tokens", "0")) if routing == "prefix" else None
+            prefix = int(response.getheader("X-InferGrid-Prefix-Tokens", "0")) if routing in ("prefix", "calibrated") else None
             if prefix is not None and prefix < 0:
                 raise ValueError
             active = response.getheader("X-InferGrid-Active-Before")

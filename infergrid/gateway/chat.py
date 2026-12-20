@@ -8,7 +8,7 @@ from ..backends.ollama import generation_payload
 
 
 def parse_chat(body, model):
-    data = json.loads(body)
+    data = body if isinstance(body, dict) else json.loads(body)
     supported = {"model", "messages", "stream", "max_tokens", "temperature", "stream_options"}
     if (not isinstance(data, dict) or data.keys() - supported or data.get("model") != model
             or data.get("stream") is not True or data.get("temperature", 0) != 0):

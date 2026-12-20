@@ -69,3 +69,9 @@ The [command line](../infergrid/cli.py) selects the workload and the backend.
 [load.py](../infergrid/benchmarks/load.py) runs each concurrency level and records timings.
 [metrics.py](../infergrid/metrics.py) calculates percentiles and throughput.
 [report.py](../infergrid/benchmarks/report.py) builds the standalone HTML report.
+
+## Timed traffic and overload
+
+For an arrival schedule independent of the server's response time, try `python3 -m infergrid replay --port 18080 --rate 4 --burst 8 --requests 40`. Each burst contains eight arrivals every two seconds. With `--inflight 48`, any arrival beyond 48 outstanding calls is counted as a client drop. The default seed is 42. Reusing a seed also reuses prompt text and may increase cache hits. The replay writes `requests.csv` and `summary.json` in a new directory under `results/replays/`. The [measured examples](../examples/traffic/) show completion targets, throughput and rejections.
+
+A fixed-membership gateway benchmark warms the model before timing. If serial warm-ups all land on the same worker, the client tries one concurrent wave bounded by the number of workers, admission capacity and 32 clients. It stops if any worker is still missing. Avoid other traffic during comparisons.

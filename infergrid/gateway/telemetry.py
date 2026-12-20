@@ -10,7 +10,7 @@ class Telemetry:
         self.lock = Lock()
         self.counts = dict(completed=0, errors=0, retries=0, output_tokens=0,
                            budgeted=0, met_slo=0, predicted_prefix_tokens=0, cached_tokens=0,
-                           cache_observations=0)
+                           cache_observations=0, cancelled=0, rate_limited=0)
         self.histograms = {key: [0] * (len(self.limits) + 2) for key in ("ttft", "latency", "queue")}
 
     def increment(self, name):

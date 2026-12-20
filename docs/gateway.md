@@ -68,3 +68,22 @@ With `serve`, InferGrid polls the configured model list every five seconds. Over
 - `GET /metrics` exposes Prometheus text metrics for successful-stream timing, queue demand, output, cache observations, admission and failure counters.
 
 A transient connection failure or upstream 502, 503 or 504 before response headers can trigger **one** attempt on a different worker. A client may see 502 if the retry fails. Once streaming begins the gateway closes incomplete streams without retrying. A failed worker can remain eligible until the next probe. The server offers no exactly-once guarantee. Temporary comparison gateways keep a fixed worker set. Standalone benchmarks also flag configuration changes during a sweep to avoid mixing worker populations.
+
+## Multiple models and tenant controls
+
+Use one engine per gateway. Each additional model needs a separate set of static endpoints serving that exact model. For example, with two separately provisioned Ollama models, run
+
+```sh
+python3 -m infergrid serve --port 18081 --workers 11434 --model qwen2.5:0.5b \
+  --pool qwen2.5:1.5b=11436,11437 --policy fair --tenant-rps 8
+```
+
+Select a model with the JSON `model` field. Only operator-configured names are accepted. All pools share the gateway's concurrency and queue limits. Health probes check each pool independently. Readiness means at least one worker is available across all models. Inspect `/health` for per-model availability. DNS discovery supports a single pool.
+
+Set `X-InferGrid-Tenant` to a trusted label of up to 64 letters, digits, periods, underscores or hyphens. Missing labels use `default`. With `fair`, each tenant with waiting work gets one turn in rotation, FIFO within each tenant. This distributes starts, without guaranteeing equal GPU time or protecting queue space. Predictive admission cannot be combined with fair scheduling. The optional per-process token bucket starts full, holds one second of traffic, and refills continuously. A zero rate disables it. At most 4096 tenant buckets are retained. Rate-limited requests get HTTP 429. These labels provide no authentication. Keep the demo private and have a trusted ingress replace client labels before any shared deployment.
+
+## Cancel a generation
+
+Send a unique random 32-digit lowercase hexadecimal `X-InferGrid-Request-Id` with either streaming endpoint. To stop it, POST `{}` to `/api/cancel` with JSON content type, the same ID and the same tenant. The gateway returns 200 for accepted cancellation, 404 for an unknown or finished request, and 409 for duplicate live IDs on generation. Use the same gateway process for both calls.
+
+Queued cancellations are checked every 50 ms. The gateway interrupts the upstream socket once connected. Before headers the original request returns 409. A partially sent stream closes without a successful terminal event. The backend may take longer to reclaim its compute. Each output write finishes before reading another event, with a 15 second socket timeout for stalled clients. Metrics include `infergrid_cancelled_total` and `infergrid_rate_limited_total`.
