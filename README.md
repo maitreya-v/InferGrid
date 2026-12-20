@@ -30,9 +30,11 @@ The [gateway guide](docs/gateway.md#multiple-models-and-tenant-controls) covers 
 
 The [paired CPU experiments](examples/tuning/) compare 352 scheduled requests across 12 trials. Bounding queue time reduced latency for successful calls while rejecting part of each burst. The native demo keeps automatic threading and two slots per healthy worker.
 
-In an earlier [local Kubernetes test](examples/traffic/#kubernetes-scale-out), KEDA increased the worker count from two to four. The two new replicas completed nine requests. A 24-call client limit and a 60-second queue timeout exposed separate bottlenecks. The gateway completed 22 of 55 calls sent during deliberate overload.
+In the [local Kubernetes stress test](examples/traffic/#kubernetes-scale-out), KEDA scaled from two workers to four and back to two. The new workers completed 53 of 133 successful requests. The gateway answered another prompt after scale-in. All four pods shared one machine.
 
-![Gateway worker count and queue depth during the local scale-out test](examples/traffic/scaling.png)
+The workload exceeded capacity. Of 1,440 scheduled arrivals, the client skipped 316 at its concurrency limit. Of the 1,124 sent, 991 received HTTP 429 and 60 finished within their latency targets. No request returned HTTP 503.
+
+![Ready workers rose from two to four at 39.1 seconds and returned to two at 213.4 seconds. The gateway limited 991 requests.](examples/traffic/recovery.png)
 
 ## Verification
 

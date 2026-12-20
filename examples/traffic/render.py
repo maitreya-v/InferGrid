@@ -124,8 +124,56 @@ def scaling_chart():
     im.save(ROOT/'scaling.png')
 
 
+def recovery_chart():
+    rows = read("scale-tuned")
+    out = next(float(r["seconds"]) for r in rows if r["ready"] == "4")
+    back = next(float(r["seconds"]) for r in rows
+                if float(r["seconds"]) > out and r["ready"] == "2")
+    image = Image.new("RGB", (1280, 660), "#f2f6f7")
+    draw = ImageDraw.Draw(image)
+
+    def label(x, y, text, size=20, color=INK, bold=False, anchor="lm"):
+        draw.text((x, y), text, font=font(size, bold), fill=color, anchor=anchor)
+
+    def x(seconds):
+        return 235 + 951 * seconds / float(rows[-1]["seconds"])
+
+    draw.rectangle((0, 0, 1280, 74), fill=INK)
+    label(48, 37, "InferGrid    /    Kubernetes autoscaling", 30, "#81ebc2", True)
+    label(1227, 37, "KEDA    /    One CPU node", 20, "white", anchor="rm")
+    label(48, 119, "Workers doubled under load and returned to two", 38, INK, True)
+    label(x(out), 178, f"4 ready at {out:g} s", 20, GREEN, True, "mm")
+    label(x(back), 178, f"2 ready at {back:g} s", 20, GREEN, True, "rm")
+    for top, key, title, color, ticks in [
+        (208, "ready", "Workers", GREEN, (0, 2, 4)),
+        (401, "limited", "HTTP 429", BLUE, (0, 500, 1000)),
+    ]:
+        label(43, top + 66, title, 21, INK, True)
+        for tick in ticks:
+            y = top + 132 * (1 - tick / ticks[-1])
+            label(210, y, f"{tick:,}", 18, MUTED, anchor="rm")
+            draw.line((235, y, 1186, y), fill="#cedce1", width=2)
+        for second in (out, back):
+            draw.line((x(second), top - 10, x(second), top + 142), fill="#a8bfc5", width=2)
+        points = []
+        for row in rows:
+            px = x(float(row["seconds"]))
+            if points:
+                points.append((px, points[-1][1]))
+            points.append((px, top + 132 * (1 - int(row[key]) / ticks[-1])))
+        draw.line(points, fill=color, width=5)
+        px, py = points[-1]
+        draw.ellipse((px - 6, py - 6, px + 6, py + 6), fill=color)
+        label(px + 14, py, rows[-1][key], 20, color, True)
+    for second in range(0, int(float(rows[-1]["seconds"])) + 1, 30):
+        label(x(second), 563, f"{second} s", 18, MUTED, anchor="mm")
+    label(43, 618, "Time since the first health check. Samples are about 3 seconds apart. HTTP 429 counts are cumulative.", 20)
+    image.save(ROOT / "recovery.png")
+
+
 if __name__ == "__main__":
     scaling_chart()
+    recovery_chart()
     frame(17).save(ROOT / "routing.png")
     output = ff.write_frames(str(ROOT / "demo.mp4"), (1280, 720), fps=FPS, codec="libx264",
                              output_params=["-movflags", "+faststart", "-threads", "2"])

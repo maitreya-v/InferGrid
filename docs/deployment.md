@@ -96,7 +96,7 @@ The CPU profile has one generation slot per worker and two to four replicas. The
 
 The [KEDA trigger](../deploy/base/kubernetes/autoscaling.yaml) adds the last 30 seconds’ peak active and waiting counts to increases in queue-limit and queue-full rejections. One unit of demand targets one replica. This is an intentionally aggressive signal for a small demo. Peak counts at different times may overlap and a rejected call is not necessarily still waiting. Recent rejections help detect bursts between scrapes. The HPA uses a 45-second scale-down stabilization window. Scale-down also depends on scrape and controller timing. The [Prometheus fixture](../scripts/scaling_rules.py) checks the input signal against simulated idle, queue, rejection and recovery intervals.
 
-The CPU gateway limits queue waits to 1,200 ms and asks Ollama for one generation thread per pod. Compose assigns two threads to worker A and one to B, matching their respective CPU limits. Each has one slot, and the Compose queue limit is 2,500 ms. Rebuild the gateway and recreate workers when changing these settings. The [earlier measurements](../examples/traffic/) used the original settings.
+The CPU gateway limits queue waits to 1,200 ms and asks Ollama for one generation thread per pod. Compose assigns two threads to worker A and one to B, matching their respective CPU limits. Each has one slot, and the Compose queue limit is 2,500 ms. Rebuild the gateway and recreate workers when changing these settings. See the [Compose comparison](../examples/traffic/#containers-with-unequal-capacity) and [Kubernetes recovery test](../examples/traffic/#kubernetes-scale-out) for measurements before and after these changes.
 
 ## Operational scope
 

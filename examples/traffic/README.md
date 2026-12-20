@@ -51,9 +51,40 @@ python3 -m infergrid replay --port 18081 --requests 32 --burst 16 --rate 16 --in
 
 The Docker smoke test ran eight mixed requests each at two and four clients, using two and one CPUs respectively for workers A and B. [Worker measurements](docker.csv) show the adaptive router sent 11 of 16 requests to A. The [first run](docker-initial.csv) produced 8.3 and 7.1 tokens/s with overlapping traffic. The [repeat](docker-repeat.csv) produced 10.8 and 10.7 tokens/s. Both completed all 16 requests. At four clients, gateway queue p95 was zero on both runs while first-text p95 was 18.74 and 6.13 seconds. The gateway admitted requests promptly, but cannot separate worker queueing from model execution using those measurements. These small runs check functionality. The workload and CPU limits differ from the native shared-prompt comparison.
 
-To rebuild the chart and video, install Pillow and imageio-ffmpeg in an isolated Python environment and run `python examples/traffic/render.py`. They are optional dependencies for the demo only.
+The [updated Compose run](docker-tuned.csv) matched generation threads to the CPU limits, used one slot per worker and limited gateway queue time to 2.5 seconds. [Each worker](docker-tuned-workers.csv) completed eight requests. All five containers passed health checks and Grafana accepted all 25 dashboard queries.
+
+| Clients | Original repeat, tokens/s | Updated, tokens/s | Original median latency | Updated median latency |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 10.8 | 39.9 | 3.06 s | 0.52 s |
+| 4 | 10.7 | 37.0 | 7.13 s | 2.69 s |
+
+Each row covers eight requests and 208 output tokens per configuration. The runs occurred at different times and several settings changed together. These small samples cannot establish which change helped or predict sustained throughput.
+
+To rebuild the charts and video, install Pillow and imageio-ffmpeg in an isolated Python environment and run `python examples/traffic/render.py`. They are optional dependencies for the demo only.
 
 ## Kubernetes scale-out
+
+![Observed worker count and cumulative queue-limit rejections during scale-out and recovery](recovery.png)
+
+On one local kind node, KEDA 2.21.0 scaled a CPU deployment running Qwen2.5 0.5B. Both trials scheduled the same 60 bursts of 24 arrivals at two-second intervals with at most 24 outstanding requests. The updated gateway used one slot per ready worker up to four, one generation thread per pod and a 1.2-second queue limit. The autoscaler also considered recent rejections.
+
+| Outcome | [Original](cluster-requests.csv) | [Updated](cluster-tuned.csv) |
+| --- | ---: | ---: |
+| Scheduled | 1,440 | 1,440 |
+| Skipped at the client | 1,385 | 316 |
+| Sent to the gateway | 55 | 1,124 |
+| Completed | 22 | 133 |
+| Within target, among completions | 0 | 60 |
+| HTTP 429 | 0 | 991 |
+| HTTP 503 | 33 | 0 |
+| Successful p95 | 130.88 s | 9.44 s |
+| Output tokens/s | 2.60 | 28.98 |
+
+The [updated timeline](scale-tuned.csv) first showed four ready workers at 39.1 seconds and returned to two at 213.4 seconds, relative to the first health poll. Workers 3 and 4 completed 26 and 27 measured requests. After scale-in the gateway confirmed two slots and generated another response. The three separate generation checks are excluded from the replay totals. The timeline's assigned count sums only current workers, so it drops when workers leave.
+
+The gateway limited 991 calls at the queue deadline. These appear in the timeline's `limited` column, separately from full-queue rejections. Only 9.2% of scheduled requests completed and 4.2% met their targets. Faster rejection freed client slots for later arrivals. The latency comparison only includes completions, and the two runs admitted different mixes of requests. The experiment verifies scaling and recovery under overload. It cannot isolate a speedup from scaling alone.
+
+### Original run
 
 ![Ready workers and queue depth during scale-out](scaling.png)
 
