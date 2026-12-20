@@ -15,6 +15,18 @@ See the [vLLM and streaming chat guide](docs/vllm.md) for OpenAI-compatible stre
 
 The gateway assigns each request to a model replica. Each engine controls its own token batching and KV cache. Prefix routing estimates likely overlap from recent prompts, while the benchmark records actual cache reuse separately when the engine reports it.
 
+## Local demo on Apple Silicon
+
+With Ollama installed and `qwen2.5:0.5b` already downloaded, the [native launcher](docs/deployment.md#native-demo-on-apple-silicon) starts two CPU workers, the gateway, Prometheus and Grafana in the background. Keep the worker ports free before starting it.
+
+```sh
+python3 scripts/local_stack.py start
+python3 -m infergrid observe --backend gateway --port 18080 "Explain token generation in one sentence."
+python3 scripts/local_stack.py status
+```
+
+Open [Grafana](http://127.0.0.1:3000/d/infergrid) to watch requests. Run `python3 scripts/local_stack.py stop` to release the ports.
+
 ## Quick start
 
 Use Python 3.10 or newer and a running local Ollama server. The Python client uses only the standard library. From the repository root, check that `ollama list` includes `qwen2.5:0.5b`. If needed, run `ollama pull qwen2.5:0.5b`.

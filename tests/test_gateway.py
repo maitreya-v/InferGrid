@@ -318,6 +318,13 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/ready")[0], 200)
         self.assertEqual(generate_via_gateway(8080, "next", 8).worker_port, 11435)
 
+    def test_observe_via_gateway_shows_routing_and_live_text(self):
+        with redirect_stdout(StringIO()) as out:
+            main(["observe", "--backend", "gateway", "--port", "8080", "test generation"])
+        self.assertIn("Hello!", out.getvalue())
+        self.assertIn("round-robin · worker 11434 · queue 0.0 ms", out.getvalue())
+        self.assertEqual(self.server.prompts[0]["prompt"], "test generation")
+
     def test_direct_and_gateway_use_identical_inputs(self):
         from infergrid.backends.ollama import generate
         generate("Compare outputs", 23)

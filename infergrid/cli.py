@@ -53,7 +53,6 @@ def parse_args(argv=None):
     benchmark.add_argument("--backend", choices=["ollama", "vllm", "gateway", "cpu"], default="ollama")
     benchmark.add_argument("--dynamic-workers", action="store_true",
                            help="allow gateway membership changes while measuring autoscaling")
-    benchmark.add_argument("--port", type=gateway_port, help="gateway port (default 8080)")
     compare = commands.add_parser("compare", help="compare queue policies or, with --workers, routing strategies")
     compare.add_argument("--reverse", action="store_true", help="reverse the policy order")
     compare.add_argument("--routes", nargs="+", choices=ROUTING_POLICIES,
@@ -61,8 +60,9 @@ def parse_args(argv=None):
     compare.set_defaults(backend="gateway")
 
     for cmd in (observe, benchmark):
+        cmd.add_argument("--port", type=gateway_port, help="gateway port (default 8080)")
         cmd.add_argument("--endpoint", type=endpoint, help="direct vLLM host:port or port (default 8000)")
-    observe.add_argument("--backend", choices=["ollama", "vllm"], default="ollama")
+    observe.add_argument("--backend", choices=["ollama", "vllm", "gateway"], default="ollama")
     for cmd in (observe, benchmark, server, compare):
         cmd.add_argument("--model", type=vllm.model_name, help="served model name for vLLM")
     for cmd in (server, compare):
@@ -128,18 +128,19 @@ def parse_args(argv=None):
                 cmd.error("--aging-ms must be positive")
         else:
             args.aging_ms = DEFAULT_AGING_MS
+    if args.command in ("observe", "benchmark"):
+        if args.backend == "gateway":
+            args.port = args.port or DEFAULT_PORT
+        elif args.port is not None:
+            parser.error("--port requires --backend gateway")
+        else:
+            del args.port
     if args.command not in ("benchmark", "compare"):
         return args
     cmd = compare if args.command == "compare" else benchmark
     if args.command == "benchmark":
         if args.dynamic_workers and args.backend != "gateway":
             benchmark.error("--dynamic-workers requires --backend gateway")
-        if args.backend == "gateway":
-            args.port = args.port or DEFAULT_PORT
-        elif args.port is not None:
-            benchmark.error("--port requires --backend gateway")
-        else:
-            del args.port
     if not 1 <= min(args.clients) <= max(args.clients) <= args.requests:
         cmd.error("each client count must be positive and no larger than --requests")
     if len(set(args.clients)) != len(args.clients):
@@ -157,12 +158,19 @@ def parse_args(argv=None):
 
 
 def observe(args):
-    print(f"Prompt  {args.prompt}\n{args.model}  ", end="", flush=True)
+    label = "Gateway" if args.backend == "gateway" else args.model
+    print(f"Prompt  {args.prompt}\n{label}  ", end="", flush=True)
 
     def output(text):
         print(text, end="", flush=True)
 
-    if args.backend == "vllm":
+    if args.backend == "gateway":
+        from .gateway.client import generate_via_gateway
+        reply = generate_via_gateway(args.port, args.prompt, args.tokens, output)
+        result = reply.observation
+        print(f"\n\n{reply.settings.model} · {reply.settings.routing} · worker {reply.worker_port}"
+              f" · queue {reply.wait_ms:.1f} ms", end="")
+    elif args.backend == "vllm":
         result = vllm.generate(args.prompt, args.tokens, output, worker=args.endpoint, model=args.model)
     else:
         result = generate(args.prompt, args.tokens, output)

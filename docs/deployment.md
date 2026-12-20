@@ -2,6 +2,34 @@
 
 The reference stack has one gateway, two independent inference workers, Prometheus and Grafana. The gateway holds the queue, adaptive rate histories and prefix estimates in memory. A gateway restart resets that state. Each worker serves a full model replica. This distributes requests across processes, with no model sharding. A laptop still shares one physical CPU and memory pool.
 
+## Native demo on Apple Silicon
+
+The local launcher uses the Mac's installed Ollama executable, existing Qwen2.5 0.5B weights, Python 3.10 or newer, curl and tar. It requests CPU-only inference with two parallel slots per worker. If you normally keep the Ollama app running on 11434, quit it before starting this demo. The launcher checks for port conflicts before starting any service. It will not stop a service owned by another process.
+
+```sh
+python3 scripts/local_stack.py start
+python3 scripts/local_stack.py status
+python3 scripts/check_stack.py --gateway 18080
+python3 -m infergrid observe --backend gateway --port 18080 "Explain prefill in one sentence."
+python3 -m infergrid benchmark --backend gateway --port 18080 --clients 4 8 --requests 20 --slo-ms 1000 2500 4000
+```
+
+| Component | Local address |
+| --- | --- |
+| Gateway | [Health and worker assignments](http://127.0.0.1:18080/health) |
+| Workers | 127.0.0.1 on ports 11434 and 11435 |
+| Grafana | [Inference traffic](http://127.0.0.1:3000/d/infergrid) |
+| Prometheus | [Scrape targets](http://127.0.0.1:9090/targets) |
+
+First start downloads pinned macOS ARM64 releases of Prometheus and Grafana, verifies their SHA-256 checksums, and installs them inside the ignored `results/local/` directory. Logs, worker state, provisioning files and the last 24 hours of Prometheus data also live there. The launcher uses the existing model store. Keep this directory in place while the stack is running.
+
+The supervisor survives closing the launching terminal. It restarts a lost worker after eight seconds and shuts the stack down if the gateway, Prometheus or Grafana exits. It installs no login item. After a reboot, run `start` again. The dashboard refreshes every five seconds. Its default window is 15 minutes, so send new traffic if it is idle.
+
+```sh
+python3 scripts/local_stack.py restart
+python3 scripts/local_stack.py stop
+```
+
 ## Docker Compose on a development machine
 
 ```sh
